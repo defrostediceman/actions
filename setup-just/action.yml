@@ -1,0 +1,7 @@
+name: Setup just
+description: Install a hash-checked just, uncached.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: '"$GITHUB_ACTION_PATH/setup-just.sh"'

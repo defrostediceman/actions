@@ -1,0 +1,25 @@
+name: Checkout
+description: Check out the repository with git alone.
+inputs:
+  ref:
+    description: Commit or ref to check out
+    default: ${{ github.sha }}
+  fetch-depth:
+    description: Commits to fetch; 0 for all history, branches & tags
+    default: "1"
+  persist-credentials:
+    description: Keep the token in the local git config, for a later push
+    default: "false"
+  token:
+    description: Token to fetch with
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        INPUT_REF: ${{ inputs.ref }}
+        INPUT_FETCH_DEPTH: ${{ inputs.fetch-depth }}
+        INPUT_PERSIST_CREDENTIALS: ${{ inputs.persist-credentials }}
+        INPUT_TOKEN: ${{ inputs.token }}
+      run: '"$GITHUB_ACTION_PATH/checkout.sh"'
