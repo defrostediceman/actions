@@ -14,3 +14,17 @@ shellcheck:
 
 actionlint:
     podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ actionlint }}
+
+# Run in CI after ./checkout: the token is on disk only when kept, and then works.
+test-checkout persist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "{{ persist }}" == true ]]; then
+        git config --local --get-regexp extraheader >/dev/null
+        git ls-remote -q origin HEAD >/dev/null
+    else
+        ! git config --local --get-regexp extraheader
+    fi
+    [[ -z "$(git status --porcelain --ignored)" ]]
+    git rev-parse --verify -q origin/main >/dev/null
+    echo "checkout ok (persist={{ persist }})"

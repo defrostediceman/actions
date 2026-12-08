@@ -15,14 +15,17 @@ jobs:
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        persist: ["false", "true"]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
-      # Bootstraps from main, then runs this change's own actions.
-      - uses: defrostediceman/actions/checkout@main
+      # A known-good commit fetches this change, whose own actions then run.
+      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167
       - uses: ./checkout
         with:
           fetch-depth: 0
+          persist-credentials: ${{ matrix.persist }}
       - uses: ./setup-just
-      - if: matrix.runner == 'ubuntu-24.04'
+      - run: just test-checkout ${{ matrix.persist }}
+      - if: matrix.runner == 'ubuntu-24.04' && matrix.persist == 'false'
         run: just ci
