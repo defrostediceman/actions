@@ -1,6 +1,6 @@
 # actions
 
-GitHub Actions for defrostediceman's repositories, with no third-party actions.
+GitHub Actions for defrostediceman's repositories, with no third-party actions, for Linux runners.
 Each workflow uses these two to start, then runs `just` recipes.
 
 | Action | What |

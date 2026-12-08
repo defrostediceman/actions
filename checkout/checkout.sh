@@ -1,26 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ "$INPUT_FETCH_DEPTH" =~ ^[0-9]+$ ]] || { echo "::error::fetch-depth must be a number"; exit 1; }
-basic=$(printf 'x-access-token:%s' "$INPUT_TOKEN" | base64 -w0)
+# Linux runners only.
+[[ "$INPUT_FETCH_DEPTH" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::fetch-depth must be a number"; exit 1; }
+[[ "$INPUT_REF" != -* && "$INPUT_REF" != *:* ]] || { echo "::error::ref must be a commit or ref name"; exit 1; }
+
+basic=$(printf 'x-access-token:%s' "$INPUT_TOKEN" | base64 | tr -d '\n')
 echo "::add-mask::$basic"
 key="http.$GITHUB_SERVER_URL/.extraheader"
 
+# The header goes in the environment, not argv, and reaches disk only when kept.
+export GIT_CONFIG_COUNT=2
+export GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+export GIT_CONFIG_KEY_1="$key" GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $basic"
+
 cd "$GITHUB_WORKSPACE"
 git init -q .
+git config --local --unset-all "$key" || true
 git remote remove origin 2>/dev/null || true
 git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-git config --local "$key" "AUTHORIZATION: basic $basic"
 
 if [[ "$INPUT_FETCH_DEPTH" == 0 ]]; then
     shallow=()
     [[ "$(git rev-parse --is-shallow-repository)" == false ]] || shallow=(--unshallow)
-    git fetch -q --prune --tags "${shallow[@]}" origin '+refs/heads/*:refs/remotes/origin/*'
-    git fetch -q origin "$INPUT_REF"
+    git fetch -q --prune --tags "${shallow[@]}" -- origin '+refs/heads/*:refs/remotes/origin/*'
+    git fetch -q -- origin "$INPUT_REF"
 else
-    git fetch -q --no-tags --depth="$INPUT_FETCH_DEPTH" origin "$INPUT_REF"
+    git fetch -q --no-tags --depth="$INPUT_FETCH_DEPTH" -- origin "$INPUT_REF"
 fi
 git checkout -q --force --detach FETCH_HEAD
+git clean -ffdxq
 
-[[ "$INPUT_PERSIST_CREDENTIALS" == true ]] || git config --local --unset-all "$key"
+if [[ "$INPUT_PERSIST_CREDENTIALS" == true ]]; then
+    printf '[http "%s/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$GITHUB_SERVER_URL" "$basic" >> .git/config
+fi
 git log -1 --format='checked out %H'
