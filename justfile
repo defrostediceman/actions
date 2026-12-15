@@ -37,3 +37,15 @@ test-podman:
     podman run --rm --network=none {{ busybox }} true
     grep -q cgroupfs ~/.config/containers/containers.conf
     echo "podman ok"
+
+# Run in CI after ./lint: titles & ranges pass or fail as they should
+test-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    lint() { just --justfile just/shared.just lint >/dev/null 2>&1; }
+    TITLE="feat(lint): a conventional title" lint
+    ! TITLE="Not conventional." lint
+    ! TITLE="feat: $(printf 'x%.0s' {1..100})" lint
+    FROM=$(git rev-list --max-parents=0 HEAD) TO=HEAD lint
+    ! FROM= TITLE= lint
+    echo "lint ok"

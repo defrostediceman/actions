@@ -33,3 +33,20 @@ jobs:
       - run: just test-podman
       - if: matrix.runner == 'ubuntu-24.04' && matrix.persist == 'false'
         run: just ci
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167
+      - uses: ./checkout
+        with:
+          fetch-depth: 0
+      # This repository squash-merges: the title is the commit main gets.
+      - if: github.event_name == 'pull_request'
+        uses: ./lint
+        with:
+          title: ${{ github.event.pull_request.title }}
+      - uses: ./setup-just
+      - run: just test-lint
