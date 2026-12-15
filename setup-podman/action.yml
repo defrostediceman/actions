@@ -1,0 +1,7 @@
+name: Setup podman
+description: Ready rootless podman on a GitHub Ubuntu runner.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman'

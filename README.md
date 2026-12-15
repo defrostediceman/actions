@@ -1,12 +1,16 @@
 # actions
 
 GitHub Actions for defrostediceman's repositories, with no third-party actions, for Linux runners.
-Each workflow uses these two to start, then runs `just` recipes.
+Each workflow uses these to start, then runs `just` recipes.
 
 | Action | What |
 |---|---|
 | `checkout` | Checks out the repository with git alone. Inputs: `ref`, `fetch-depth` (0 for all history, branches & tags), `persist-credentials`, `token` |
 | `setup-just` | Installs a hash-checked `just`, uncached, on x86_64 or aarch64 |
+| `setup-podman` | Readies rootless podman on a GitHub Ubuntu runner: allows user namespaces, uses cgroupfs and a file event log |
+
+The actions other than `checkout` and `setup-just` run recipes of this repository's [justfile](justfile) in the
+caller's workspace, and install `just` themselves if the job has none.
 
 ```yaml
 steps:
