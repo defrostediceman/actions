@@ -3,6 +3,8 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    # edited: a renamed pull request's title is linted again
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
@@ -48,5 +50,6 @@ jobs:
         uses: ./lint
         with:
           title: ${{ github.event.pull_request.title }}
+      - uses: ./setup-podman
       - uses: ./setup-just
       - run: just test-lint

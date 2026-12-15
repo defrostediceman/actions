@@ -50,6 +50,12 @@ test-lint:
     TITLE="Not conventional." rejects "a title that is not conventional"
     TITLE="feat: $(printf 'x%.0s' {1..100})" rejects "a title over 100 characters"
     TITLE="feat(lint): this + that" rejects "a + for and"
+    TITLE="revert whatever" rejects "a title starting revert"
+    TITLE="fixup! feat: x" rejects "a fixup title"
+    TITLE="Merge branch x into y" rejects "a merge title"
     FROM=$(git rev-list --max-parents=0 HEAD) TO=HEAD lint
     FROM= TITLE= rejects "neither a title nor a range"
+    FROM=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef rejects "a FROM that is no commit"
+    FROM=--all rejects "a FROM that is an option"
+    FROM=0000000000000000000000000000000000000000 TO=HEAD lint
     echo "test-lint: ok"

@@ -17,13 +17,21 @@ lint:
         exit 0
     fi
     [[ -n "${FROM:-}" ]] || { echo "lint: give TITLE, or FROM (and TO) for a range" >&2; exit 1; }
+    [[ "$(git rev-parse --is-shallow-repository)" == false ]] \
+        || { echo "lint: a range needs the whole history: check out with fetch-depth 0" >&2; exit 1; }
     to=$(git rev-parse --verify -q "${TO:-HEAD}^{commit}") || { echo "lint: no commit ${TO:-HEAD}" >&2; exit 1; }
-    range=("$to")
-    # an all-zero FROM, as a branch's first push has, lints everything up to TO
-    if git rev-parse --verify -q "$FROM^{commit}" >/dev/null; then range=("$FROM..$to"); fi
+    # all zeros, as a branch's first push has: everything up to TO
+    if [[ "$FROM" =~ ^0+$ ]]; then
+        range=("$to")
+    else
+        [[ "$FROM" =~ ^[0-9A-Za-z][0-9A-Za-z._/~^-]*$ ]] && from=$(git rev-parse --verify -q "$FROM^{commit}") \
+            || { echo "lint: no commit $FROM" >&2; exit 1; }
+        range=("$from..$to")
+    fi
+    commits=$(git rev-list --reverse --no-merges "${range[@]}")
     n=0
-    while IFS= read -r c; do
+    for c in $commits; do
         git log -1 --format=%B "$c" | "${commitlint[@]}" || { echo "lint: commit $c" >&2; exit 1; }
         n=$((n + 1))
-    done < <(git rev-list --reverse --no-merges "${range[@]}")
+    done
     echo "lint: $n commits ok"

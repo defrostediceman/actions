@@ -1,5 +1,9 @@
 export default {
   extends: ['@commitlint/config-conventional'],
+  // commitlint's own ignores pass any title starting "revert ", "fixup!" or "Merge": only the
+  // title of GitHub's Revert button, whose release counts as a fix
+  defaultIgnores: false,
+  ignores: [(message) => /^Revert "[^\n]+"(\n|$)/.test(message)],
   plugins: [{
     rules: {
       // "&" for "and" in a title, never "+"
