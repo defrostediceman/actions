@@ -1,6 +1,6 @@
 # actions
 
-GitHub Actions for defrostediceman's repositories, with no third-party actions, for Linux runners.
+GitHub Actions for defrostediceman's repositories, with no third-party actions but GitHub's own, for Linux runners.
 Each workflow uses these to start, then runs `just` recipes.
 
 | Action | What |
@@ -11,6 +11,7 @@ Each workflow uses these to start, then runs `just` recipes.
 | `verify-tag` | In a run started on a tag, fails unless the tag is a release's, annotated, on `main` and names the run's commit. Outputs: `tag`, `commit`. It takes no tag: a workflow that has a tag as an input uses these outputs, not the input. Needs `fetch-depth: 0`; skip it under act |
 | `rpm-sign` | Signs every RPM in `dir` with the shared post-quantum key, `key` (the `RPM_SIGNING_KEY` secret of a tag-only `release` environment), as rpm 6's v6 signatures, then checks each against [the published key](#rpm-signing-key): a key that is not its private half fails. `test: true` signs with a key made for the run, for dry runs & act. Any signature already there is replaced. Test signing is refused on a `v*` tag, unless under act. Runs `setup-podman` first, so only where that runs. Sign before the sums & Sigstore signatures, since it changes the files. The job needs `environment: release`, and a reusable workflow's caller must still pass the secret: one it does not pass is empty |
 | `sysext` | Builds a [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html) image, `<out>/<name>-<version>[-<arch>].raw`, from `tree` (a directory holding `usr/` and/or `opt/`) or `rpms` (RPM files or directories, unpacked together). It writes the extension-release from `id` (`_any`, the default, for every distribution, or an os-release ID with `version-id`) and `arch` (`x86-64`, `arm64` or empty for any), gives every path the label Fedora's SELinux policy gives it, and is reproducible from `SOURCE_DATE_EPOCH`, the newest RPM's build time or the last commit. It refuses what would not merge or would merge unsafely: anything outside `/usr` and `/opt`, a `/usr/lib/os-release` or extension-release of its own, a setuid or setgid file of an owner other than root, file capabilities, and paths with spaces, quotes or backslashes. It warns that RPM scriptlets, triggers and `%ghost` files are left out. `id: _any` needs systemd 252 or later. Reproducible for one build of its tools image, which follows the pinned Fedora 45 with that day's packages. Output `image`: the image's path. Runs `setup-podman` first, so only where that runs. Sums & signatures are the caller's |
+| `release-step` | One step of a release on a directory of files, for [the release workflow](#releases). A caller uses only `step: dry-run`, with `dir`, the files its build wrote: it signs a copy with keys made for the run, checks it as a release is checked, and publishes nothing. For pull requests & act |
 | `setup-podman` | On a GitHub-hosted Ubuntu runner only, readies its rootless podman: allows user namespaces, and writes `~/.config/containers/containers.conf` for cgroupfs and a file event log; under act, changes nothing |
 | `lint` | Lints conventional commits with the [shared config](commitlint.config.mjs): `title`, such as the pull request's for a repository that squash-merges, or else every commit after `from` (all zeros: from the start) up to `to` (default `HEAD`), which needs `fetch-depth: 0`; merges are skipped. A `from` that is no commit fails. Runs `setup-podman` first, so only where that runs |
 
@@ -52,6 +53,91 @@ jobs:
         with:
           fetch-depth: 0
       - uses: defrostediceman/actions/release-tag@main
+```
+
+## Releases
+
+[release.yaml](.github/workflows/release.yaml) releases the tag `release-tag` made. It verifies the tag, lints the
+commits since the last release, runs the caller's checks and build, signs what was built, and publishes it through a
+draft:
+
+```yaml
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  release:
+    if: github.ref_type == 'tag'
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    uses: defrostediceman/actions/.github/workflows/release.yaml@main
+    with:
+      check: ci
+      assets: release-assets
+    secrets:
+      RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+```
+
+- `check` names the `just` recipes that must pass, on one line or several. `assets` names the one that writes the release's files, given the
+  tag and an empty directory: plain files, in letters, digits, `_`, `+`, `-` and single dots, since GitHub renames any
+  other. A prerelease's RPM, whose version has a `~`, needs a file name without it.
+  It does not write `SHA256SUMS`, which the workflow does, and sums of its own, such as a `checksums.txt`, leave the
+  RPMs out, since signing changes them.
+- `lint: false` skips linting the commits since the last release. They are on `main`, where one that fails cannot be
+  mended, and would fail every release after it; or they are older than the convention.
+- The caller's code runs only in jobs with no secret, identity or write access. The job that signs has none of it,
+  and signs only files whose sums the build gave.
+- Every file, and `SHA256SUMS`, has a Sigstore bundle beside it, `<file>.sigstore.json`, and
+  `<repository>-<tag>-provenance.sigstore.json` is their build provenance. RPMs are signed with [the shared key](#rpm-signing-key).
+- The repository needs an environment `release`, for `v*` tags only, with the secret `RPM_SIGNING_KEY` if it releases
+  RPMs. The workflow must be called at `@main`: the signatures name it, and any other ref fails
+  before anything is built. So does a tag that is published already.
+- `promote: false` leaves the draft, for jobs of the caller's that [try it first](#trying-a-draft-first).
+- A prerelease, such as `v1.2.0-rc.1`, is tagged by hand, and is never the latest. A private repository's release has
+  sums but no signatures.
+- The notes are the titles of the commits.
+
+The workflow signs for every repository that calls it, so a check must name the repository and the tag too:
+
+```bash
+cosign verify-blob --bundle FILE.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
+  --certificate-github-workflow-repository OWNER/REPOSITORY \
+  --certificate-github-workflow-ref refs/tags/TAG FILE
+
+gh attestation verify FILE --repo OWNER/REPOSITORY --source-ref refs/tags/TAG \
+  --cert-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
+```
+
+### Trying a draft first
+
+With `promote: false` in the job above, these come after it. Only a job with `contents: write` sees a draft, and the
+draft must keep exactly its files: promote.yaml refuses any other.
+
+```yaml
+  try:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+  promote:
+    needs: [release, try]
+    permissions:
+      contents: write
+    uses: defrostediceman/actions/.github/workflows/promote.yaml@main
+    with:
+      sums: ${{ needs.release.outputs.sums }}
 ```
 
 ## Running CI locally with act

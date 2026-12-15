@@ -1,0 +1,226 @@
+name: Release
+
+# Releases the caller's tag: its checks, its files, their signatures, a draft & then the release.
+# Call it at @main & no other ref: its signatures name that, & it checks them. Only the check & build
+# jobs run the caller's code, & they hold no secret, identity or write access.
+on:
+  workflow_call:
+    inputs:
+      check:
+        description: The caller's just recipes that must pass, separated by spaces
+        type: string
+        default: ci
+      lint:
+        description: "false: do not lint the commits since the last release, when one on main that cannot be mended fails"
+        type: boolean
+        default: true
+      assets:
+        description: The caller's just recipe that writes the release's files, given the tag & an empty directory
+        type: string
+        default: release-assets
+      promote:
+        description: "false: leave a draft, for promote.yaml to publish once the caller has tried it"
+        type: boolean
+        default: true
+    secrets:
+      RPM_SIGNING_KEY:
+        description: The key of the caller's release environment, if it releases RPMs. One not passed is empty.
+        required: false
+    outputs:
+      tag:
+        description: The release's tag
+        value: ${{ jobs.verify.outputs.tag }}
+      sums:
+        description: The sums of the release's files, for promote.yaml
+        value: ${{ jobs.sign.outputs.sums }}
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      from: ${{ steps.start.outputs.from }}
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+        with:
+          fetch-depth: 0
+      - id: tag
+        uses: defrostediceman/actions/verify-tag@main
+      # before anything is signed, which cannot be taken back
+      - id: start
+        uses: defrostediceman/actions/release-step@main
+        with:
+          step: start
+          job: ${{ toJSON(job) }}
+          workflow-ref: defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
+
+  check:
+    name: Check
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+        with:
+          fetch-depth: 0
+      - if: inputs.lint
+        uses: defrostediceman/actions/lint@main
+        with:
+          from: ${{ needs.verify.outputs.from }}
+          to: ${{ github.sha }}
+      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/setup-just@main
+      - env:
+          CHECK: ${{ inputs.check }}
+        # on one line or several; with none, just would run the default recipe & pass
+        run: |
+          mapfile -t recipes < <(tr -s '[:space:]' '\n' <<<"$CHECK" | sed '/^$/d')
+          (( ${#recipes[@]} )) || { echo "release: check names no recipe" >&2; exit 1; }
+          just "${recipes[@]}"
+
+  build:
+    name: Build
+    needs: [verify, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.hash.outputs.sums }}
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+        with:
+          fetch-depth: 0
+      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/setup-just@main
+      - env:
+          ASSETS: ${{ inputs.assets }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: mkdir "$RUNNER_TEMP/release" && just "$ASSETS" "$TAG" "$RUNNER_TEMP/release"
+      - id: hash
+        uses: defrostediceman/actions/release-step@main
+        with:
+          step: hash
+          dir: ${{ runner.temp }}/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-built
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  # It has no checkout: none of the caller's code is here. Two runs of a tag at once could both sign,
+  # but only one's files are published: drafts & promotions take turns, & each checks its own sums.
+  sign:
+    name: Sign
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # holds RPM_SIGNING_KEY, for v* tags only
+    environment: release
+    permissions:
+      attestations: write
+      id-token: write
+    outputs:
+      sums: ${{ steps.files.outputs.sums }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-built
+          path: release
+      - uses: defrostediceman/actions/release-step@main
+        with:
+          step: recheck
+          dir: release
+          sums: ${{ needs.build.outputs.sums }}
+      - if: ${{ !github.event.repository.private && hashFiles('release/*.rpm') != '' }}
+        uses: defrostediceman/actions/rpm-sign@main
+        with:
+          dir: release
+          key: ${{ secrets.RPM_SIGNING_KEY }}
+      - uses: defrostediceman/actions/release-step@main
+        with:
+          step: sums
+          dir: release
+          unsigned: ${{ github.event.repository.private }}
+          sums: ${{ needs.build.outputs.sums }}
+      - id: attest
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+      - if: ${{ !github.event.repository.private }}
+        uses: defrostediceman/actions/release-step@main
+        with:
+          step: sign
+          dir: release
+          provenance: ${{ steps.attest.outputs.bundle-path }}
+          # the identity these signatures must have, whatever ref the caller used
+          workflow-ref: defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
+      - id: files
+        uses: defrostediceman/actions/release-step@main
+        with:
+          step: files
+          dir: release
+          unsigned: ${{ github.event.repository.private }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signed
+          path: release
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  draft:
+    name: Draft
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # one run at a time makes or publishes a tag's draft
+    concurrency:
+      group: shared-release-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      # the history, for the notes
+      - uses: defrostediceman/actions/checkout@main
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signed
+          path: ${{ runner.temp }}/release
+      - uses: defrostediceman/actions/release-step@main
+        with:
+          step: draft
+          dir: ${{ runner.temp }}/release
+          sums: ${{ needs.sign.outputs.sums }}
+          unsigned: ${{ github.event.repository.private }}
+
+  promote:
+    name: Publish
+    if: inputs.promote
+    needs: [sign, draft]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # one run at a time makes or publishes a tag's draft
+    concurrency:
+      group: shared-release-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: defrostediceman/actions/release-step@main
+        with:
+          step: promote
+          sums: ${{ needs.sign.outputs.sums }}

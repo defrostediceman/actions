@@ -70,6 +70,12 @@ jobs:
         with:
           dir: ${{ runner.temp }}/rpms
           test: true
+      - run: just test-release-dry-run
+      # the action, as a caller's pull requests use it
+      - uses: ./release-step
+        with:
+          step: dry-run
+          dir: ${{ runner.temp }}/rpms
 
   release:
     name: Release
@@ -85,6 +91,36 @@ jobs:
       - run: just test-release-tag
       - run: just test-release-files
       - run: just test-release-verify
+      - run: just test-release-workflow
+      # the steps as the workflow runs them
+      - run: just test-rpm-build "$RUNNER_TEMP/release"
+      - id: hash
+        uses: ./release-step
+        with:
+          step: hash
+          dir: ${{ runner.temp }}/release
+      - uses: ./release-step
+        with:
+          step: recheck
+          dir: ${{ runner.temp }}/release
+          sums: ${{ steps.hash.outputs.sums }}
+      - uses: ./release-step
+        with:
+          step: sums
+          dir: ${{ runner.temp }}/release
+          sums: ${{ steps.hash.outputs.sums }}
+          unsigned: true
+      - id: files
+        uses: ./release-step
+        with:
+          step: files
+          dir: ${{ runner.temp }}/release
+          unsigned: true
+      - uses: ./release-step
+        with:
+          step: recheck
+          dir: ${{ runner.temp }}/release
+          sums: ${{ steps.files.outputs.sums }}
 
   sysext:
     name: Sysext

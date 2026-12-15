@@ -60,3 +60,20 @@ rpm-sign dir:
                 || { echo "rpm-sign: $r has other signatures: $sigs $legacy" >&2; exit 1; }
         done
         echo "rpm-sign: $(ls /rpms/*.rpm | wc -l) RPMs signed by $want"'
+
+# Fails unless every RPM in DIR is signed by the published RPM-GPG-KEY-defrostediceman
+[group('rpm')]
+[positional-arguments]
+rpm-verify dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(realpath -e -- "$1")
+    podman run --rm --network=none --security-opt label=disable -v "$dir:/rpms:ro" -v "{{ rpm_key }}:/key:ro" {{ fedora_image }} bash -euo pipefail -c '
+        rpmkeys --import /key
+        shopt -s failglob
+        for r in /rpms/*.rpm; do
+            # an unsigned RPM has digests that are OK, & no signature
+            out=$(rpmkeys --checksig "$r") || true
+            [[ $out == *": digests signatures OK" ]] || { echo "rpm-verify: not signed by the published key: $out" >&2; exit 1; }
+        done
+        echo "rpm-verify: $(ls /rpms/*.rpm | wc -l) RPMs signed by the published key"'
