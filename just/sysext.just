@@ -6,16 +6,24 @@ containerfile := source_directory() / "../Containerfile"
 _sysext-image:
     #!/usr/bin/env bash
     set -euo pipefail
-    image=localhost/defrostediceman-actions-sysext:$(sha256sum < "{{ containerfile }}" | cut -c1-16)
-    podman image exists "$image" \
-        || podman build -q --target sysext -t "$image" -f "{{ containerfile }}" "$(mktemp -d)" >/dev/null
+    repo=localhost/defrostediceman-actions-sysext
+    image=$repo:$(sha256sum < "{{ containerfile }}" | cut -c1-16)
+    if ! podman image exists "$image"; then
+        context=$(mktemp -d)
+        trap 'rm -rf -- "$context"' EXIT
+        podman build -q --target sysext -t "$image" -f "{{ containerfile }}" "$context" >/dev/null
+        # the images of older versions of Containerfile
+        podman images --format '{{{{.Repository}}:{{{{.Tag}}' --filter "reference=$repo" | grep -vxF "$image" \
+            | xargs -r podman rmi -f >/dev/null 2>&1 || true
+    fi
     printf '%s\n' "$image"
 
 # Builds a systemd-sysext image, OUT/NAME-VERSION[-ARCH].raw, from SYSEXT_TREE (a directory that
 # holds usr/ and/or opt/) or SYSEXT_RPMS (RPM files or directories of them, unpacked together):
 # a zstd squashfs, owned by root, with the SELinux labels Fedora's policy gives each path, and an
-# extension-release the builder writes. Reproducible: every timestamp is SOURCE_DATE_EPOCH, or the
-# newest RPM's build time, or else the caller's last commit.
+# extension-release the builder writes. Reproducible for one build of the tools image: every
+# timestamp is SOURCE_DATE_EPOCH, or the newest RPM's build time, or else the caller's last commit.
+# ID=_any needs systemd 252 or later on the host.
 #
 # SYSEXT_NAME and SYSEXT_VERSION name it. SYSEXT_ARCH (x86-64, arm64, or empty for any) and
 # SYSEXT_ID (_any by default, for any distribution) with SYSEXT_VERSION_ID (needed unless _any)
@@ -51,15 +59,22 @@ sysext out:
         tree=$(realpath -e -- "$SYSEXT_TREE")
         mounts+=(-v "$tree:/tree:ro")
     else
-        for r in $SYSEXT_RPMS; do
+        # split on spaces, but no pattern in it is expanded: give files or directories
+        set -f
+        read -ra given <<< "$SYSEXT_RPMS"
+        set +f
+        for r in "${given[@]}"; do
             if [[ -d $r ]]; then
                 found=("$r"/*.rpm)
                 [[ -e ${found[0]} ]] || fail "no RPMs in $r"
-                cp -- "${found[@]}" "$work/rpms/"
             else
                 [[ -f $r && $r == *.rpm ]] || fail "not an RPM: $r"
-                cp -- "$r" "$work/rpms/"
+                found=("$r")
             fi
+            for f in "${found[@]}"; do
+                [[ ! -e $work/rpms/${f##*/} ]] || fail "two RPMs named ${f##*/}"
+                cp -- "$f" "$work/rpms/"
+            done
         done
     fi
     epoch=${SOURCE_DATE_EPOCH:-}
@@ -67,7 +82,7 @@ sysext out:
         epoch=$(git log -1 --format=%ct 2>/dev/null) || fail "set SOURCE_DATE_EPOCH: there is no commit to take the time from"
     fi
     [[ -z $epoch || $epoch =~ ^[0-9]+$ ]] || fail "SOURCE_DATE_EPOCH is not a number: '$epoch'"
-    image=$({{ just_executable() }} --justfile {{ justfile() }} _sysext-image)
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _sysext-image)
     # label=disable, not :z, which would relabel the caller's files
     podman run --rm --security-opt label=disable "${mounts[@]}" \
         -e NAME="$name" -e FILE="$file" -e ARCH="$arch" -e ID="$id" -e VERSION_ID="$version_id" -e EPOCH="$epoch" \
@@ -83,6 +98,13 @@ sysext out:
                 case $rarch in noarch) ;; x86_64) want=x86-64 ;; aarch64) want=arm64 ;; *) fail "$r is for $rarch" ;; esac
                 [[ $rarch == noarch || $ARCH == "$want" ]] || fail "$r is for $rarch: set SYSEXT_ARCH=$want"
                 (( built > ${newest:-0} )) && newest=$built
+                # what an RPM does beyond its payload, which an image cannot carry
+                caps=$(rpm -qp --nosignature --qf "[%{FILECAPS}\n]" "$r" | grep -v "^$" || true)
+                [[ -z $caps ]] || fail "$r gives files capabilities, which an image cannot carry: $(echo $caps)"
+                ghosts=$(rpm -qp --nosignature --qf "[%{FILEFLAGS:fflags} %{FILENAMES}\n]" "$r" | awk "\$1 ~ /g/ {print \$2}")
+                [[ -z $ghosts ]] || echo "sysext: warning: $r owns files it does not ship (%ghost), left out: $(echo $ghosts)" >&2
+                scripts=$(rpm -qp --nosignature --scripts --triggers "$r")
+                [[ -z $scripts ]] || echo "sysext: warning: $r has scriptlets or triggers, which never run for an image" >&2
                 # through a file: cpio may stop reading before rpm2cpio stops writing
                 rpm2cpio "$r" > /tmp/payload.cpio
                 (cd "$root" && cpio -idm --quiet < /tmp/payload.cpio)
@@ -95,8 +117,16 @@ sysext out:
         others=$(cd "$root" && find . -mindepth 1 -maxdepth 1 ! -name usr ! -name opt -printf "/%P\n")
         [[ -z $others ]] || fail "only /usr and /opt merge, but it holds: $(echo $others)"
         [[ -d $root/usr || -d $root/opt ]] || fail "it holds neither /usr nor /opt"
+        for t in usr opt; do [[ ! -L $root/$t ]] || fail "/$t is a symbolic link"; done
+        [[ ! -e $root/usr/lib/os-release && ! -L $root/usr/lib/os-release ]] || fail "it holds /usr/lib/os-release, which would replace the host'"'"'s"
+        [[ ! -e $root/usr/lib/extension-release.d ]] || fail "it holds /usr/lib/extension-release.d: the builder writes it"
+        # owned by root in the image: a setuid or setgid file of another owner would gain root
+        suid=$(cd "$root" && find . \( -perm /4000 ! -user 0 \) -o \( -perm /2000 ! -group 0 \) -printf "/%P\n")
+        [[ -z $suid ]] || fail "setuid or setgid files not owned by root would become root'"'"'s: $(echo $suid)"
+        # the label listing is one path per line, with spaces between fields
+        odd=$(cd "$root" && find . -name "*[[:space:]\\\"]*" -printf "/%P\n" | head -5)
+        [[ -z $odd ]] || fail "paths with spaces, quotes or backslashes are not supported: $(echo $odd)"
         release=usr/lib/extension-release.d/extension-release.$NAME
-        [[ ! -e $root/$release ]] || fail "it holds /$release already: the builder writes it"
         mkdir -p "$root/${release%/*}"
         {
             echo "ID=$ID"
@@ -110,7 +140,9 @@ sysext out:
         for t in usr opt; do [[ ! -d $root/$t ]] || tops+=("$t"); done
         (cd "$root" && find "${tops[@]}" -printf "%y %p\n") | while read -r type path; do
             case $type in d) mode=dir ;; l) mode=lnk_file ;; f) mode=file ;; *) fail "/$path is neither a file, a directory nor a link" ;; esac
-            printf "%s x security.selinux=%s\n" "$path" "$(matchpathcon -n -m "$mode" "/$path")"
+            label=$(matchpathcon -n -m "$mode" "/$path") || fail "no SELinux label for /$path"
+            [[ $label =~ ^[a-z_]+:[a-z_]+:[a-z0-9_]+:s0 ]] || fail "no SELinux label for /$path: $label"
+            printf "%s x security.selinux=%s\n" "$path" "$label"
         done > "$root.pseudo"
         # the image carries its version in its file name, not only in its extension-release name
         printf "%s x user.extension-release.strict=false\n" "$release" >> "$root.pseudo"
@@ -122,8 +154,10 @@ sysext out:
         check=$(mktemp -d)
         unsquashfs -q -n -no-xattrs -d "$check/root" "/out/$FILE"
         [[ $(cat "$check/root/$release") == "$(cat "$root/$release")" ]] || fail "the image lost its extension-release"
-        unlabelled=$(unsquashfs -pf /dev/stdout "/out/$FILE" | grep -a -oE "^[^ ]+ [A-WYZa-wyz] " | cut -d" " -f1 | grep -v "^/$" | LC_ALL=C sort \
-            | comm -23 - <(unsquashfs -pf /dev/stdout "/out/$FILE" | grep -a -oE "^[^ ]+ x security\.selinux=" | cut -d" " -f1 | LC_ALL=C sort))
+        listing=$(unsquashfs -pf /dev/stdout "/out/$FILE")
+        # every inode but the root has a label; a hard link (L) is its target'"'"'s inode
+        unlabelled=$(grep -a -oE "^[^ ]+ [A-KM-WYZa-wyz] " <<<"$listing" | cut -d" " -f1 | grep -v "^/$" | LC_ALL=C sort \
+            | comm -23 - <(grep -a -oE "^[^ ]+ x security\.selinux=[a-z_]+:[a-z_]+:[a-z0-9_]+:s0" <<<"$listing" | cut -d" " -f1 | LC_ALL=C sort))
         [[ -z $unlabelled ]] || fail "paths with no SELinux label: $(echo $unlabelled)"
         [[ $(cd "$check/root" && stat -c %u:%g "${tops[@]}" | sort -u) == 0:0 ]] || fail "not owned by root"
         echo "sysext: /out/$FILE, $(find "$check/root" ! -type d | wc -l) files, $(sed "s/$/;/" "$root/$release" | tr -d "\n")"'
