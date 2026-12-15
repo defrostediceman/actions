@@ -62,6 +62,7 @@ test-lint:
     # and a branch off the second
     t=$(mktemp -d)
     trap 'rm -rf -- "$t"' EXIT
+    export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
     git init -q -b main "$t/src"
     for m in "old work" "fix: two" "fix: three"; do git -C "$t/src" commit -q --allow-empty -m "$m"; done
     git -C "$t/src" checkout -q -b pr main~1
