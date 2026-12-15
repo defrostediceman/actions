@@ -404,18 +404,18 @@ test-release-files:
     tag() { git -C "$t/repo" tag -a -m "$1" "$1"; }
 
     # handed from the build to the signing job
-    fresh() { rm -rf "$t/d"; mkdir "$t/d"; echo one > "$t/d/tool-linux-amd64"; echo two > "$t/d/tool-1.0~rc.1-1.x86_64.rpm"; }
+    fresh() { rm -rf "$t/d"; mkdir "$t/d"; echo one > "$t/d/tool-linux-amd64"; echo two > "$t/d/tool-1.0-rc.1-1.x86_64.rpm"; }
     fresh; : > "$t/output"; shared release-hash "$t/d" >/dev/null
     sums=$(sed '1d;$d' "$t/output"); is "sums" "$(wc -l <<<"$sums")" 2
     SUMS=$sums shared release-recheck "$t/d"
-    echo x >> "$t/d/tool-linux-amd64"; refuses "changed since the build" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
-    fresh; touch "$t/d/more"; refuses "does not hold the files that were built" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
-    fresh; rm "$t/d/tool-linux-amd64"; refuses "does not hold the files that were built" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    echo x >> "$t/d/tool-linux-amd64"; refuses "has changed" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    fresh; touch "$t/d/more"; refuses "does not hold the files it should" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    fresh; rm "$t/d/tool-linux-amd64"; refuses "does not hold the files it should" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
     refuses "SUMS is not set" env SUMS= "${just[@]}" release-recheck "$t/d"
     fresh; ln -s /etc/passwd "$t/d/link"; refuses "no plain file" shared release-hash "$t/d"
     fresh; mkdir "$t/d/sub"; refuses "no plain file" shared release-hash "$t/d"
-    for name in "a b" "-rf" $'a\nb' '$(id)' .hidden; do fresh; touch -- "$t/d/$name"; refuses "no plain file" shared release-hash "$t/d"; done
-    for name in SHA256SUMS x.sigstore.json; do fresh; touch "$t/d/$name"; refuses "signing writes these" shared release-hash "$t/d"; done
+    for name in "a b" "-rf" $'a\nb' '$(id)' .hidden 'a~b' a..b a. a:b 'a#b'; do fresh; touch -- "$t/d/$name"; refuses "no plain file" shared release-hash "$t/d"; done
+    for name in SHA256SUMS x.sigstore.json x-provenance; do fresh; touch "$t/d/$name"; refuses "signing writes these" shared release-hash "$t/d"; done
     rm -rf "$t/d"; mkdir "$t/d"; refuses "is empty" shared release-hash "$t/d"
 
     # signed
@@ -429,12 +429,46 @@ test-release-files:
     refuses "not exactly a release's files" shared release-files "$t/d"
     RELEASE_UNSIGNED=1 shared release-files "$t/d"
     "${test[@]}" release-sign "$t/d"
-    is "signatures" "$(cd "$t/d" && echo *.sigstore.json)" "SHA256SUMS.sigstore.json tool-1.0~rc.1-1.x86_64.rpm.sigstore.json tool-linux-amd64.sigstore.json"
-    refuses "signed already" "${test[@]}" release-sign "$t/d"
+    is "signatures" "$(cd "$t/d" && echo *.sigstore.json)" "SHA256SUMS.sigstore.json tool-1.0-rc.1-1.x86_64.rpm.sigstore.json tool-linux-amd64.sigstore.json"
+    refuses "not exactly a release's files" "${test[@]}" release-sign "$t/d"
     "${test[@]}" release-files "$t/d"
     refuses "not exactly a release's files" shared release-files "$t/d"
     refuses "not exactly a release's files" env RELEASE_UNSIGNED=1 "${just[@]}" release-files "$t/d"
-    echo '{}' > "$t/d/r-v1.1.0-provenance.sigstore.json"; shared release-files "$t/d"
+    # one that came after the sums is refused before anything is signed
+    fresh; shared release-sums "$t/d" >/dev/null; touch "$t/d/more"; refuses "not exactly a release's files" "${test[@]}" release-sign "$t/d"
+    is "signed" "$(cd "$t/d" && ls | grep -c sigstore || true)" 0
+
+    # signed as in a release, by a stand-in for podman that keeps what cosign is asked
+    mkdir "$t/cosign"
+    cat > "$t/cosign/podman" <<'SH'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(printf '%s\n' "$@" | sed -nE 's/^(.*):\/release(:ro)?$/\1/p')
+    while [[ "$1" != */cosign:* ]]; do echo "$1" >> "$FAKE/podman"; shift; done; shift
+    echo "$*" >> "$FAKE/cosign.log"
+    case "$1" in
+        sign-blob) echo signed > "$dir/$4" ;;
+        verify-*) ! grep -qsxF -- "${*: -1}" "$FAKE/bad" || { echo "bad signature" >&2; exit 1; } ;;
+    esac
+    SH
+    chmod +x "$t/cosign/podman"
+    echo '{}' > "$t/bundle"
+    keyless=(env PATH="$t/cosign:$PATH" FAKE="$t" GITHUB_REF=refs/tags/v1.1.0 WORKFLOW_REF=w/a/.github/workflows/release.yaml@refs/heads/main PROVENANCE="$t/bundle" "${just[@]}")
+    fresh; shared release-sums "$t/d" >/dev/null; : > "$t/output"; "${keyless[@]}" release-sign "$t/d"
+    # the last it gave: a job's output is the last of its name
+    final=$(awk '/^sums<</ {s = ""; on = 1; next} /^END_OF_SUMS$/ {on = 0} on {s = s $0 "\n"} END {printf "%s", s}' "$t/output")
+    grep -qx ACTIONS_ID_TOKEN_REQUEST_TOKEN "$t/podman" || die "cosign is not given the job's identity"
+    pins='--certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/w/a/.github/workflows/release.yaml@refs/heads/main --certificate-github-workflow-repository o/r --certificate-github-workflow-ref refs/tags/v1.1.0'
+    for f in SHA256SUMS tool-1.0-rc.1-1.x86_64.rpm tool-linux-amd64; do
+        grep -qxF -- "sign-blob --yes --bundle $f.sigstore.json $f" "$t/cosign.log" || die "$f was not signed"
+        grep -qxF -- "verify-blob $pins --bundle $f.sigstore.json $f" "$t/cosign.log" || die "$f was not verified: $(< "$t/cosign.log")"
+        [[ "$f" == SHA256SUMS ]] || grep -qxF -- "verify-blob-attestation $pins --type slsaprovenance1 --bundle r-v1.1.0-provenance.sigstore.json $f" "$t/cosign.log" \
+            || die "the provenance of $f was not verified"
+    done
+    # under act a tag's run is a dry run
+    cp -r "$t/d" "$t/act"; rm "$t/act/"*.sigstore.json
+    ACT=true RELEASE_SIGN_TEST=1 GITHUB_OUTPUT='' "${keyless[@]}" release-sign "$t/act" >/dev/null || die "no test signing under act"
+    echo tool-linux-amd64 > "$t/bad"; refuses "bad signature" "${keyless[@]}" release-verify "$t/d"; rm "$t/bad"
     touch "$t/d/more"; refuses "not exactly a release's files" shared release-files "$t/d"; rm "$t/d/more"
     cp -r "$t/d" "$t/changed"; echo x >> "$t/changed/tool-linux-amd64"; refuses "FAILED" shared release-files "$t/changed"
 
@@ -444,45 +478,106 @@ test-release-files:
     is "the first release's notes" "$(shared release-notes v1.0.0)" "* feat: one"
     refuses "no tag v9.0.0 here" shared release-notes v9.0.0
 
-    # drafted & published
+    git clone -q --depth 1 --branch v1.1.0 "file://$t/repo" "$t/shallow" 2>/dev/null
+    refuses "the history is cut off" {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/shallow" release-notes v1.1.0
+
+    # drafted & published, against GitHub's releases as JSON in a file
     mkdir "$t/bin"
     cat > "$t/bin/gh" <<'SH'
     #!/usr/bin/env bash
     set -euo pipefail
     [[ ! -e "$FAKE/down" ]] || { echo "HTTP 502" >&2; exit 1; }
-    case "$1 $2" in
-        "api repos/o/r/commits/"*) cat "$FAKE/commit" ;;
-        "release view") [[ -e "$FAKE/draft" ]] || { echo "release not found" >&2; exit 1; }; cat "$FAKE/draft" ;;
-        "release list") cat "$FAKE/released" ;;
-        "release create"|"release delete"|"release edit") printf '%s\n' "${*/#$FAKE\//}" >> "$FAKE/calls" ;;
+    db=$FAKE/releases
+    edit() { jq "$@" "$db" > "$db.new"; mv "$db.new" "$db"; }
+    case "$*" in
+        "api repos/o/r/commits/refs/tags/"*" --jq .sha") cat "$FAKE/commit" ;;
+        "api --paginate repos/o/r/releases?per_page=100") cat "$db" ;;
+        "api --paginate repos/o/r/releases/"*"/assets?per_page=100") id=${3#repos/o/r/releases/}; jq --argjson id "${id%%/*}" '.[] | select(.id == $id) | .assets' "$db" ;;
+        "api -X DELETE repos/o/r/releases/"*) echo "$*" >> "$FAKE/calls"; edit --argjson id "${4##*/}" 'map(select(.id != $id))' ;;
+        "api -X PATCH repos/o/r/releases/"*" -F draft=false -f make_latest="*)
+            echo "$*" >> "$FAKE/calls"; edit --argjson id "${4##*/}" 'map(if .id == $id then .draft = false else . end)' ;;
+        "release create "*)
+            echo "$*" >> "$FAKE/calls"
+            [[ "$*" == *" --draft "* && "$*" == *" --verify-tag "* ]] || { echo "gh: no draft" >&2; exit 1; }
+            pre=false; [[ "$*" != *" --prerelease "* ]] || pre=true
+            assets=$(for f in "$@"; do [[ "$f" != ./* ]] || sha256sum "$f"; done | jq -Rn '[inputs | split("  ./") | {name: .[1], digest: ("sha256:" + .[0]), state: "uploaded"}]')
+            edit --arg tag "$3" --argjson pre "$pre" --argjson assets "$assets" '. + [{id: ((map(.id) | max // 0) + 1), tag_name: $tag, draft: true, prerelease: $pre, assets: $assets}]' ;;
         *) echo "gh: unexpected: $*" >&2; exit 1 ;;
     esac
     SH
     chmod +x "$t/bin/gh"
     export PATH="$t/bin:$PATH" FAKE=$t
     GITHUB_SHA=$(git -C "$t/repo" rev-parse HEAD); export GITHUB_SHA
-    echo "$GITHUB_SHA" > "$t/commit"; : > "$t/calls"
+    echo "$GITHUB_SHA" > "$t/commit"; echo '[]' > "$t/releases"; : > "$t/calls"
+    SUMS=$(cd "$t/d" && sha256sum -- *); export SUMS
+    is "the signing job's sums" "$final" "$SUMS"
     on() { local ref=$1; shift; env GITHUB_REF="refs/$ref" "${just[@]}" "$@"; }
+    state() { jq -c '[.[] | [.id, .tag_name, .draft, .prerelease, (.assets | length)]]' "$t/releases"; }
     refuses "not on a tag" on heads/main release-draft "$t/d"
-    on tags/v1.1.0 release-draft "$t/d"
-    grep -q '^release create v1.1.0 --repo o/r --draft --verify-tag --title v1.1.0 --notes-file ' "$t/calls" || die "no draft: $(< "$t/calls")"
-    is "files given" "$(grep -o "$t/d/[^ ]*\|d/[^ ]*" "$t/calls" | sort -u | wc -l)" 7
-    if grep -q -- --prerelease "$t/calls"; then die "a final release drafted as a prerelease"; fi
-    : > "$t/calls"; echo true > "$t/draft"; on tags/v1.1.0 release-draft "$t/d"
-    is "a draft left is replaced" "$(cut -d' ' -f1-3 "$t/calls")" $'release delete v1.1.0\nrelease create v1.1.0'
-    : > "$t/calls"; echo false > "$t/draft"; refuses "is published already" on tags/v1.1.0 release-draft "$t/d"
-    touch "$t/down"; refuses "HTTP 502" on tags/v1.1.0 release-draft "$t/d"; rm "$t/down" "$t/draft"
+    refuses "is not vMAJOR.MINOR.PATCH" on tags/v1 release-draft "$t/d"
+    refuses "SUMS is not set" env SUMS= GITHUB_REF=refs/tags/v1.1.0 "${just[@]}" release-draft "$t/d"
+    # what was signed, put in place of again, with sums & signatures that agree with each other
+    cp -r "$t/d" "$t/swapped"; echo x > "$t/swapped/tool-linux-amd64"
+    ( cd "$t/swapped" && sha256sum tool-1.0-rc.1-1.x86_64.rpm tool-linux-amd64 > SHA256SUMS )
+    shared release-files "$t/swapped" >/dev/null; refuses "has changed" on tags/v1.1.0 release-draft "$t/swapped"
+    mkdir "$t/unsigned"; cp "$t/d/tool-linux-amd64" "$t/d/SHA256SUMS" "$t/unsigned"
+    refuses "not exactly a release's files" env SUMS="$(cd "$t/unsigned" && sha256sum -- *)" GITHUB_REF=refs/tags/v1.1.0 "${just[@]}" release-draft "$t/unsigned"
     echo 0000 > "$t/commit"; refuses "now names 0000" on tags/v1.1.0 release-draft "$t/d"
-    echo true > "$t/draft"; refuses "now names 0000" on tags/v1.1.0 release-promote
-    is "refused: calls" "$(< "$t/calls")" ""
-    echo "$GITHUB_SHA" > "$t/commit"
-    rm "$t/draft"; on tags/v1.1.0-rc.1 release-draft "$t/d"; grep -q -- ' --prerelease ' "$t/calls" || die "a prerelease is not marked so"
-    echo true > "$t/draft"
-    promote() { : > "$t/calls"; printf '%s\n' "${@:2}" > "$t/released"; on "tags/$1" release-promote >/dev/null; cat "$t/calls"; }
-    is "the highest" "$(promote v1.10.0 v1.9.0)" "release edit v1.10.0 --repo o/r --draft=false --latest=true"
-    is "the first" "$(promote v1.0.0)" "release edit v1.0.0 --repo o/r --draft=false --latest=true"
-    is "an older line" "$(promote v1.0.1 v1.10.0 v1.2.0)" "release edit v1.0.1 --repo o/r --draft=false --latest=false"
-    is "a prerelease" "$(promote v2.0.0-rc.1 v1.10.0)" "release edit v2.0.0-rc.1 --repo o/r --draft=false --latest=false"
-    echo false > "$t/draft"; is "published already" "$(promote v1.10.0)" ""
-    rm "$t/draft"; refuses "release not found" on tags/v1.1.0 release-promote
+    refuses "now names 0000" on tags/v1.1.0 release-promote; echo "$GITHUB_SHA" > "$t/commit"
+    refuses "is not vMAJOR.MINOR.PATCH" on tags/v1 release-promote
+    touch "$t/down"; refuses "HTTP 502" on tags/v1.1.0 release-draft "$t/d"; rm "$t/down"
+    refuses "has no draft" on tags/v1.1.0 release-promote
+    ACT=true on heads/main release-draft "$t/d" | grep -q "under act" || die "drafted under act"
+    ACT=true on heads/main release-promote | grep -q "under act" || die "published under act"
+    is "so far: calls" "$(< "$t/calls")" ""
+    on tags/v1.1.0 release-draft "$t/d"; is "a draft" "$(state)" '[[1,"v1.1.0",true,false,7]]'
+    on tags/v1.1.0 release-draft "$t/d"; is "a draft left is replaced" "$(grep -c DELETE "$t/calls") $(state)" '1 [[1,"v1.1.0",true,false,7]]'
+    # an upload that failed, or a file changed since
+    cp "$t/releases" "$t/whole"
+    for broken in '.[0].assets[0].state = "starter"' 'del(.[0].assets[0])' '.[0].assets[0].digest = "sha256:0"' '.[0].assets += [{name: "x", digest: "sha256:0", state: "uploaded"}]'; do
+        jq "$broken" "$t/whole" > "$t/releases"; refuses "does not hold the files that were signed" on tags/v1.1.0 release-promote
+    done
+    jq '. + [.[0] | .id = 2]' "$t/whole" > "$t/releases"; refuses "more than one release" on tags/v1.1.0 release-promote
+    cp "$t/whole" "$t/releases"; on tags/v1.1.0 release-promote; is "published" "$(state)" '[[1,"v1.1.0",false,false,7]]'
+    : > "$t/calls"; on tags/v1.1.0 release-promote; refuses "is published already" on tags/v1.1.0 release-draft "$t/d"
+    is "published already: calls" "$(< "$t/calls")" ""
+    on tags/v1.1.0-rc.1 release-draft "$t/d"; is "a prerelease" "$(state)" '[[1,"v1.1.0",false,false,7],[2,"v1.1.0-rc.1",true,true,7]]'
+    # with these published: is it the latest
+    latest() {
+        local tag=$1; shift; : > "$t/calls"
+        jq --arg tag "$tag" '[.[0] | .id = 1 | .tag_name = $tag | .draft = true] + [$ARGS.positional | to_entries[] | {id: (.key + 2), tag_name: .value, draft: false, prerelease: (.value | contains("-"))}]
+            + [{id: 99, tag_name: "v99.0.0", draft: true, prerelease: false}]' "$t/whole" --args "$@" > "$t/releases"
+        on "tags/$tag" release-promote >/dev/null; sed 's/.*make_latest=//' "$t/calls"
+    }
+    is "the highest" "$(latest v1.10.0 v1.9.0)" true
+    is "the first" "$(latest v1.0.0)" true
+    is "an older line" "$(latest v1.0.1 v1.10.0 v1.2.0)" false
+    is "a prerelease" "$(latest v2.0.0-rc.1 v1.10.0)" false
     echo "test-release-files: ok"
+
+# Run in CI: release-verify accepts a real public release, & refuses it as another repository's,
+# tag's or workflow's
+test-release-verify:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$(mktemp -d)
+    trap 'rm -rf -- "$d"' EXIT
+    repo=defrostediceman/spawnah tag=v0.9.1
+    get() { curl -fsSL --retry 3 -o "$d/$1" "https://github.com/$repo/releases/download/$tag/$1"; }
+    get SHA256SUMS
+    for f in SHA256SUMS $(awk '{print $2}' "$d/SHA256SUMS"); do [[ "$f" == SHA256SUMS ]] || get "$f"; get "$f.sigstore.json"; done
+    get "spawnah-$tag-provenance.sigstore.json"
+    verify() {
+        env GITHUB_REPOSITORY=$repo GITHUB_REF=refs/tags/$tag WORKFLOW_REF=$repo/.github/workflows/release.yml@refs/tags/$tag GITHUB_OUTPUT= "$@" \
+            {{ quote(just_executable()) }} --justfile just/shared.just release-verify "$d"
+    }
+    refuses() {
+        local why=$1 out; shift
+        if out=$(verify "$@" 2>&1); then echo "test-release-verify: accepted $*" >&2; exit 1; fi
+        grep -qF -- "$why" <<<"$out" || { echo "test-release-verify: refused, but not for '$why': $out" >&2; exit 1; }
+    }
+    verify
+    refuses "expected GithubWorkflowRepository" GITHUB_REPOSITORY=o/r
+    refuses "expected GithubWorkflowRef" GITHUB_REF=refs/tags/v0.9.0
+    refuses "no matching CertificateIdentity" WORKFLOW_REF=defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
+    echo "test-release-verify: ok"

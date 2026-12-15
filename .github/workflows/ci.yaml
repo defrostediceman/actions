@@ -83,6 +83,7 @@ jobs:
       - uses: ./setup-just
       - run: just test-release-tag
       - run: just test-release-files
+      - run: just test-release-verify
 
   sysext:
     name: Sysext

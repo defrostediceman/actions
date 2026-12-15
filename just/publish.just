@@ -1,51 +1,82 @@
 # A release's files: handed from the job that builds them to the one that signs, signed & published.
-# The recipes here run none of the caller's code.
+# The recipes here run none of the caller's code. What one job hands the next is checked against its
+# sums, SUMS, which are a job's output: no other job can change those, as it might the files.
 
 cosign_image := shell(_pin, source_directory() / "../Containerfile", "cosign")
 
-# files: the names in the working directory, which must be plain files with plain names, & at least one
-_files := '''
+# files: the names in the working directory, which must be plain files with plain names, & at least
+#   one. GitHub renames an asset with any other character, or two dots together or a dot at an end.
+# names: of the sums on stdin, the files'
+# give: the sums of the files named, also as the output `sums`
+# on_tag: sets tag, the run's, which must be a release's
+_publish := '''
 files() {
     local f found=false
     while IFS= read -r -d "" f; do
         f=${f#./} found=true
-        [[ -f "$f" && ! -L "$f" && "$f" =~ ^[A-Za-z0-9_][A-Za-z0-9._~+-]*$ ]] || { echo "release: $f is no plain file with a plain name" >&2; return 1; }
+        [[ -f "$f" && ! -L "$f" && "$f" =~ ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_+-]+)*$ ]] \
+            || { printf "release: %q is no plain file with a name GitHub keeps: letters, digits, _ + - & single dots\n" "$f" >&2; return 1; }
         printf "%s\n" "$f"
     done < <(find . -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
     [[ $found == true ]] || { echo "release: $PWD is empty" >&2; return 1; }
 }
+names() { sed "s/^[0-9a-f]* [ *]//" | LC_ALL=C sort; }
+give() {
+    local sums
+    sums=$(sha256sum -- "$@")
+    echo "$sums"
+    printf "sums<<END_OF_SUMS\n%s\nEND_OF_SUMS\n" "$sums" >> "${GITHUB_OUTPUT:-/dev/null}"
+}
+on_tag() {
+    [[ "${GITHUB_REF:-}" == refs/tags/* ]] || { echo "release: this run was started on ${GITHUB_REF:-nothing}, not on a tag" >&2; return 1; }
+    tag=${GITHUB_REF#refs/tags/}
+    "${just[@]}" release-check-tag "$tag"
+}
+''' + "just=(" + quote(just_executable()) + " --justfile " + quote(justfile()) + " --working-directory \"$PWD\")\n"
+
+# unmoved: fails if the run's tag has moved since it began. By its full name: a branch named as the
+#   tag would be found before it.
+# releases: the ids of the tag's releases, with true for a draft
+_github := '''
+unmoved() {
+    local now
+    now=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)
+    [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::release: $tag now names $now, not the $GITHUB_SHA that was built" >&2; return 1; }
+}
+releases() {
+    gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+        | jq -r --arg tag "$tag" ".[] | select(.tag_name == \$tag) | \"\(.id) \(.draft)\""
+}
 '''
 
-# Prints the sums of the files in DIR, & gives them as the output `sums`
+# Prints the sums of the files the build made in DIR, & gives them as the output `sums`
 [group('release')]
 [positional-arguments]
 release-hash dir:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{ _files }}
+    {{ _publish }}
     cd -- "$1"
     names=$(files)
     # names that signing adds would pass for its own
-    if grep -E '^SHA256SUMS$|\.sigstore\.json$' <<<"$names" >&2; then echo "release-hash: signing writes these, not the build" >&2; exit 1; fi
+    if grep -E '^SHA256SUMS$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-hash: signing writes these, not the build" >&2; exit 1; fi
     mapfile -t names <<<"$names"
-    sums=$(sha256sum -- "${names[@]}")
-    echo "$sums"
-    printf 'sums<<END_OF_SUMS\n%s\nEND_OF_SUMS\n' "$sums" >> "${GITHUB_OUTPUT:-/dev/null}"
+    give "${names[@]}"
 
-# Fails unless DIR holds exactly the files of SUMS, what release-hash gave, unchanged
+# Fails unless DIR holds exactly the files of SUMS, an earlier job's output, unchanged
 [group('release')]
 [positional-arguments]
 release-recheck dir:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{ _files }}
+    {{ _publish }}
     [[ -n "${SUMS:-}" ]] || { echo "release-recheck: SUMS is not set" >&2; exit 1; }
     cd -- "$1"
     names=$(files)
-    diff <(sed 's/^[0-9a-f]* [ *]//' <<<"$SUMS" | LC_ALL=C sort) <(LC_ALL=C sort <<<"$names") >&2 \
-        || { echo "release-recheck: $1 does not hold the files that were built" >&2; exit 1; }
-    sha256sum --quiet --strict -c - <<<"$SUMS" || { echo "release-recheck: $1 changed since the build" >&2; exit 1; }
-    echo "release-recheck: $(wc -l <<<"$names") files as built"
+    diff <(names <<<"$SUMS") <(LC_ALL=C sort <<<"$names") >&2 \
+        || { echo "release-recheck: $1 does not hold the files it should" >&2; exit 1; }
+    sha256sum --quiet --strict -c - <<<"$SUMS" || { echo "release-recheck: $1 has changed" >&2; exit 1; }
+    echo "release-recheck: $(wc -l <<<"$names") files unchanged"
 
 # Writes SHA256SUMS of every file in DIR, once the RPMs are signed: signing changes them
 [group('release')]
@@ -53,31 +84,43 @@ release-recheck dir:
 release-sums dir:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{ _files }}
+    {{ _publish }}
     cd -- "$1"
     names=$(files)
-    if grep -E '^SHA256SUMS$|\.sigstore\.json$' <<<"$names" >&2; then echo "release-sums: there already" >&2; exit 1; fi
+    if grep -E '^SHA256SUMS$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-sums: there already" >&2; exit 1; fi
     mapfile -t names <<<"$names"
     sha256sum -- "${names[@]}" > SHA256SUMS
     cat SHA256SUMS
 
-# Signs each file in DIR, SHA256SUMS too, with the workflow's identity, & checks each signature as a
-# user would: signed by WORKFLOW_REF, the reusable workflow, for this repository & the run's tag.
-# PROVENANCE, the bundle of actions/attest, is put beside them. RELEASE_SIGN_TEST=1 signs with a key
-# made for the run instead, logged nowhere, for dry runs & act.
+# Signs each file in DIR, SHA256SUMS too, with the identity of WORKFLOW_REF, the reusable workflow
+# this runs in, puts PROVENANCE, the bundle of actions/attest, beside them, & checks it all with
+# release-verify. RELEASE_SIGN_TEST=1 signs with a key made for the run instead, logged nowhere, for
+# dry runs & act. The sums of what DIR then holds are the output `sums`.
 [group('release')]
 [positional-arguments]
 release-sign dir:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{ _files }}
+    {{ _publish }}
     dir=$(realpath -e -- "$1")
+    [[ "$dir" != *:* ]] || { echo "release-sign: podman mounts no directory with a : in its name" >&2; exit 1; }
+    test=${RELEASE_SIGN_TEST:-}
+    if [[ "$test" == 1 ]]; then
+        # a release signed with a key made for the run could be checked by no one
+        if [[ "${GITHUB_REF:-}" == refs/tags/v* && "${ACT:-}" != true ]]; then
+            echo "release-sign: test signing refused for the release of ${GITHUB_REF#refs/tags/}" >&2; exit 1
+        fi
+        echo "release-sign: signing with a key made for the run: these signatures verify with no identity" >&2
+    else
+        on_tag
+        [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "release-sign: GITHUB_REPOSITORY is not set" >&2; exit 1; }
+        [[ -n "${WORKFLOW_REF:-}" ]] || { echo "release-sign: WORKFLOW_REF is not set" >&2; exit 1; }
+        [[ -s "${PROVENANCE:-}" ]] || { echo "release-sign: PROVENANCE names no bundle" >&2; exit 1; }
+    fi
+    # exactly what SHA256SUMS lists: a signature in the public log cannot be taken back
+    GITHUB_OUTPUT= RELEASE_UNSIGNED=1 "${just[@]}" release-files "$dir"
     cd -- "$dir"
-    [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "release-sign: GITHUB_REPOSITORY is not set" >&2; exit 1; }
-    [[ -f SHA256SUMS ]] || { echo "release-sign: no SHA256SUMS in $1: release-sums writes it" >&2; exit 1; }
     names=$(files)
-    if grep '\.sigstore\.json$' <<<"$names" >&2; then echo "release-sign: signed already" >&2; exit 1; fi
-    sha256sum --quiet --strict -c SHA256SUMS
     mapfile -t names <<<"$names"
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
@@ -85,61 +128,87 @@ release-sign dir:
     # a home of its own: cosign caches its trust root there
     run=(podman run --rm --security-opt label=disable --userns=keep-id --user "$(id -u):$(id -g)"
         -e HOME=/home -v "$work/home:/home" -v "$dir:/release" -w /release)
-    if [[ "${RELEASE_SIGN_TEST:-}" == 1 ]]; then
-        # a release signed with a key made for the run could be checked by no one
-        if [[ "${GITHUB_REF:-}" == refs/tags/v* && "${ACT:-}" != true ]]; then
-            echo "release-sign: test signing refused for the release of ${GITHUB_REF#refs/tags/}" >&2; exit 1
-        fi
-        echo "release-sign: signing with a key made for the run: these signatures verify with no identity" >&2
-        tag=${GITHUB_REF_NAME:-test} tag=${tag//\//-}
+    # cosign says much when all is well
+    quietly() { "$@" > "$work/log" 2>&1 || { cat "$work/log" >&2; return 1; }; }
+    if [[ "$test" == 1 ]]; then
         # what keyless signing fetches, which a key does not need
-        "${run[@]}" {{ cosign_image }} initialize >/dev/null 2>&1
+        quietly "${run[@]}" {{ cosign_image }} initialize
         run+=(--network=none -e COSIGN_PASSWORD=)
-        "${run[@]}" {{ cosign_image }} generate-key-pair --output-key-prefix /home/key >/dev/null 2>&1
-        sign=(--key /home/key.key --use-signing-config=false --tlog-upload=false)
-        verify=(--key /home/key.pub --insecure-ignore-tlog=true)
+        quietly "${run[@]}" {{ cosign_image }} generate-key-pair --output-key-prefix /home/key
+        for f in "${names[@]}"; do
+            quietly "${run[@]}" {{ cosign_image }} sign-blob --yes --key /home/key.key --use-signing-config=false --tlog-upload=false \
+                --bundle "$f.sigstore.json" "$f"
+            quietly "${run[@]}" {{ cosign_image }} verify-blob --key /home/key.pub --insecure-ignore-tlog=true --bundle "$f.sigstore.json" "$f"
+        done
     else
-        [[ "${GITHUB_REF:-}" == refs/tags/* ]] || { echo "release-sign: this run was started on ${GITHUB_REF:-nothing}, not on a tag" >&2; exit 1; }
-        tag=${GITHUB_REF#refs/tags/}
-        {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} release-check-tag "$tag"
-        [[ -n "${WORKFLOW_REF:-}" ]] || { echo "release-sign: WORKFLOW_REF is not set" >&2; exit 1; }
-        [[ -s "${PROVENANCE:-}" ]] || { echo "release-sign: PROVENANCE names no bundle" >&2; exit 1; }
         run+=(-e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-        sign=()
-        # the workflow signs for every repository that calls it, so its identity alone is not enough
-        verify=(--certificate-oidc-issuer https://token.actions.githubusercontent.com
-            --certificate-identity "https://github.com/$WORKFLOW_REF"
-            --certificate-github-workflow-repository "$GITHUB_REPOSITORY"
-            --certificate-github-workflow-ref "$GITHUB_REF")
+        for f in "${names[@]}"; do quietly "${run[@]}" {{ cosign_image }} sign-blob --yes --bundle "$f.sigstore.json" "$f"; done
+        cp -- "$PROVENANCE" "${GITHUB_REPOSITORY#*/}-$tag-provenance.sigstore.json"
+        "${just[@]}" release-verify "$dir"
     fi
-    for f in "${names[@]}"; do
-        "${run[@]}" {{ cosign_image }} sign-blob --yes "${sign[@]}" --bundle "$f.sigstore.json" "$f" >/dev/null
-        "${run[@]}" {{ cosign_image }} verify-blob --bundle "$f.sigstore.json" "${verify[@]}" "$f"
-    done
-    [[ -z "${PROVENANCE:-}" ]] || cp -- "$PROVENANCE" "${GITHUB_REPOSITORY#*/}-$tag-provenance.sigstore.json"
+    "${just[@]}" release-files "$dir"
     echo "release-sign: ${#names[@]} files signed"
 
+# Checks the signatures & provenance of the release in DIR as a user would: made by WORKFLOW_REF for
+# GITHUB_REPOSITORY & its tag GITHUB_REF. The workflow signs for every repository that calls it, so
+# its identity alone is not enough.
+[group('release')]
+[positional-arguments]
+release-verify dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ _publish }}
+    dir=$(realpath -e -- "$1")
+    on_tag
+    GITHUB_OUTPUT= RELEASE_SIGN_TEST= RELEASE_UNSIGNED= "${just[@]}" release-files "$dir"
+    cd -- "$dir"
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    mkdir -m 0777 "$work/home"
+    cosign() {
+        local how=$1; shift
+        podman run --rm --security-opt label=disable --userns=keep-id --user "$(id -u):$(id -g)" \
+            -e HOME=/home -v "$work/home:/home" -v "$dir:/release:ro" -w /release {{ cosign_image }} "$how" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/${WORKFLOW_REF:?}" \
+            --certificate-github-workflow-repository "${GITHUB_REPOSITORY:?}" \
+            --certificate-github-workflow-ref "$GITHUB_REF" "$@" > "$work/log" 2>&1 \
+            || { echo "release-verify: ${*: -1}: $(cat "$work/log")" >&2; return 1; }
+    }
+    provenance=(*-provenance.sigstore.json)
+    listed=$(names < SHA256SUMS)
+    cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS
+    while IFS= read -r f; do
+        cosign verify-blob --bundle "$f.sigstore.json" "$f"
+        cosign verify-blob-attestation --type slsaprovenance1 --bundle "${provenance[0]}" "$f"
+    done <<<"$listed"
+    echo "release-verify: $tag: $(wc -l <<<"$listed") files, their sums & provenance are signed for $GITHUB_REPOSITORY by $WORKFLOW_REF"
+
 # Fails unless DIR is a release: SHA256SUMS lists every file but the signatures, which are all there.
-# RELEASE_UNSIGNED=1, for a private repository, wants no signature at all.
+# RELEASE_UNSIGNED=1, for a private repository, wants no signature at all. The sums of all it holds,
+# for the job that publishes them, are the output `sums`.
 [group('release')]
 [positional-arguments]
 release-files dir:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{ _files }}
+    {{ _publish }}
     cd -- "$1"
     names=$(files)
-    [[ -f SHA256SUMS ]] || { echo "release-files: no SHA256SUMS" >&2; exit 1; }
-    listed=$(sed 's/^[0-9a-f]* [ *]//' SHA256SUMS)
-    want=$(printf '%s\n' "$listed" SHA256SUMS)
+    [[ -f SHA256SUMS ]] || { echo "release-files: no SHA256SUMS in $1: release-sums writes it" >&2; exit 1; }
+    want=$(names < SHA256SUMS; echo SHA256SUMS)
     if [[ "${RELEASE_UNSIGNED:-}" != 1 ]]; then
         want+=$'\n'$(sed 's/$/.sigstore.json/' <<<"$want")
-        # the provenance, which a dry run has none of
-        want+=$'\n'$(grep -E -- '-provenance\.sigstore\.json$' <<<"$names" || [[ "${RELEASE_SIGN_TEST:-}" == 1 ]] || echo "a -provenance.sigstore.json")
+        # a test has no provenance
+        if [[ "${RELEASE_SIGN_TEST:-}" != 1 ]]; then
+            want+=$'\n'$(grep -E -- '-provenance\.sigstore\.json$' <<<"$names" || echo "a -provenance.sigstore.json")
+        fi
     fi
-    diff <(sed '/^$/d' <<<"$want" | LC_ALL=C sort) <(LC_ALL=C sort <<<"$names") >&2 || { echo "release-files: not exactly a release's files" >&2; exit 1; }
+    diff <(LC_ALL=C sort <<<"$want") <(LC_ALL=C sort <<<"$names") >&2 || { echo "release-files: not exactly a release's files" >&2; exit 1; }
     sha256sum --quiet --strict -c SHA256SUMS
-    echo "release-files: $(wc -l <<<"$names") files"
+    mapfile -t names <<<"$names"
+    give "${names[@]}" >/dev/null
+    echo "release-files: ${#names[@]} files"
 
 # Prints the release notes of TAG: the titles of the commits since the last final release before it
 [group('release')]
@@ -148,62 +217,73 @@ release-notes tag:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ _finals }}
+    {{ _whole }}
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} release-check-tag "$1"
     commit=$(git rev-parse --verify -q "refs/tags/$1^{commit}") || { echo "release-notes: no tag $1 here" >&2; exit 1; }
-    last=$(git tag --merged "$commit" | finals | grep -vxF -- "$1" | tail -1 || true)
-    git log --no-merges --format='* %s' ${last:+"refs/tags/$last.."}"$commit"
+    whole "$commit"
+    tags=$(git tag --merged "$commit")
+    last=$(finals <<<"$tags" | { grep -vxF -- "$1" || true; } | tail -1)
+    # no more than GitHub's 125000 characters hold
+    git log --no-merges -n 500 --format='* %<(200,trunc)%s' ${last:+"refs/tags/$last.."}"$commit" | sed 's/ *$//'
     [[ -z "$last" ]] || printf '\n**Full changelog**: https://github.com/%s/compare/%s...%s\n' "${GITHUB_REPOSITORY:-}" "$last" "$1"
 
-# In CI, in a run started on a tag: makes the tag's draft release of the files in DIR. One left by a
-# run that failed is replaced; one that is published is not touched.
+# In CI, in a run started on a tag: makes the tag's draft release of the files in DIR, which must be
+# those of SUMS, what the signing job gave. A draft left by a run that failed is replaced; a release
+# that is published is not touched. Under act it only says what it would do.
 [group('release')]
 [positional-arguments]
 release-draft dir:
     #!/usr/bin/env bash
     set -euo pipefail
-    just=({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --working-directory "$PWD")
-    fail() { echo "::error::release-draft: $1" >&2; exit 1; }
-    [[ "${GITHUB_REF:-}" == refs/tags/* ]] || fail "this run was started on ${GITHUB_REF:-nothing}, not on a tag"
-    tag=${GITHUB_REF#refs/tags/}
-    "${just[@]}" release-check-tag "$tag"
+    {{ _publish }}
+    {{ _github }}
     dir=$(realpath -e -- "$1")
-    "${just[@]}" release-files "$dir"
-    # the tag may have moved since the run began
-    now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
-    [[ "$now" == "$GITHUB_SHA" ]] || fail "$tag now names $now, not the $GITHUB_SHA that was built"
+    "${just[@]}" release-recheck "$dir"
+    GITHUB_OUTPUT= "${just[@]}" release-files "$dir"
+    if [[ "${ACT:-}" == true ]]; then echo "release-draft: under act: would draft these"; exit 0; fi
+    on_tag
+    unmoved
     notes=$(mktemp)
     trap 'rm -f -- "$notes"' EXIT
     "${just[@]}" release-notes "$tag" > "$notes"
-    if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>&1); then
-        [[ "$draft" == true ]] || fail "$tag is published already"
-        gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
-    else
-        [[ "$draft" == *"release not found"* ]] || fail "looking for the release of $tag: $draft"
-    fi
+    there=$(releases)
+    if grep -q ' false$' <<<"$there"; then echo "::error::release-draft: $tag is published already" >&2; exit 1; fi
+    # by its id: by its tag, one published meanwhile could be the one deleted
+    while read -r id _; do
+        [[ -z "$id" ]] || gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+    done <<<"$there"
     pre=()
     [[ "$tag" != *-* ]] || pre=(--prerelease)
-    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$tag" --notes-file "$notes" "${pre[@]}" "$dir"/*
+    cd -- "$dir"
+    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$tag" --notes-file "$notes" "${pre[@]}" ./*
     echo "release-draft: $tag"
 
-# In CI, in a run started on a tag: publishes the tag's draft. It is the latest only if no final
-# release is higher, & never if it is a prerelease.
+# In CI, in a run started on a tag: publishes the tag's draft, if it holds exactly the files of SUMS,
+# what the signing job gave. It is the latest only if no final release is higher, & never if it is a
+# prerelease. Under act it only says what it would do.
 [group('release')]
 release-promote:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ _finals }}
-    fail() { echo "::error::release-promote: $1" >&2; exit 1; }
-    [[ "${GITHUB_REF:-}" == refs/tags/* ]] || fail "this run was started on ${GITHUB_REF:-nothing}, not on a tag"
-    tag=${GITHUB_REF#refs/tags/}
-    {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} release-check-tag "$tag"
-    now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
-    [[ "$now" == "$GITHUB_SHA" ]] || fail "$tag now names $now, not the $GITHUB_SHA that was built"
-    draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
-    [[ "$draft" == true ]] || { echo "release-promote: $tag is published already"; exit 0; }
+    {{ _publish }}
+    {{ _github }}
+    if [[ "${ACT:-}" == true ]]; then echo "release-promote: under act: would publish the draft"; exit 0; fi
+    on_tag
+    [[ -n "${SUMS:-}" ]] || { echo "release-promote: SUMS is not set" >&2; exit 1; }
+    unmoved
+    there=$(releases)
+    [[ -n "$there" ]] || { echo "::error::release-promote: $tag has no draft" >&2; exit 1; }
+    [[ $(wc -l <<<"$there") == 1 ]] || { echo "::error::release-promote: $tag has more than one release" >&2; exit 1; }
+    read -r id draft <<<"$there"
+    # an upload that failed leaves a draft with files missing
+    assets=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" \
+        | jq -r '.[] | select(.state == "uploaded") | "\(.digest | ltrimstr("sha256:"))  \(.name)"')
+    diff <(LC_ALL=C sort <<<"$SUMS") <(LC_ALL=C sort <<<"$assets") >&2 \
+        || { echo "::error::release-promote: $tag does not hold the files that were signed" >&2; exit 1; }
+    if [[ "$draft" == false ]]; then echo "release-promote: $tag is published already"; exit 0; fi
     latest=false
-    if [[ "$tag" != *-* ]]; then
-        published=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
-        [[ "$(printf '%s\n' "$published" "$tag" | finals | tail -1)" != "$tag" ]] || latest=true
-    fi
-    gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$latest"
+    published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r '.[] | select(.draft or .prerelease | not) | .tag_name')
+    [[ "$(printf '%s\n' "$published" "$tag" | finals | tail -1)" != "$tag" ]] || latest=true
+    gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest="$latest" >/dev/null
     echo "release-promote: $tag is published (latest: $latest)"

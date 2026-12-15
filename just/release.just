@@ -1,6 +1,18 @@
 # finals: of the tags on stdin, the final releases', vMAJOR.MINOR.PATCH, lowest first
 _finals := 'finals() { { grep -E "^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$" || true; } | sort -V; }'
 
+# whole: fails if a shallow clone cuts off the history of the commit named
+_whole := '''
+whole() {
+    local shallow history
+    shallow=$(git rev-parse --git-path shallow)
+    history=$(git rev-list "$1")
+    if [[ -s "$shallow" ]] && grep -qxFf "$shallow" <<<"$history"; then
+        echo "release: the history is cut off: check out with fetch-depth 0" >&2; return 1
+    fi
+}
+'''
+
 # Fails unless TAG is vMAJOR.MINOR.PATCH, with an optional SemVer prerelease
 [group('release')]
 [positional-arguments]
@@ -19,15 +31,12 @@ release-next:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ _finals }}
+    {{ _whole }}
     final='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
     floor=${FLOOR:-}
     [[ -z "$floor" || "$floor" =~ $final ]] || { echo "release-next: the floor, $floor, is not vMAJOR.MINOR.PATCH" >&2; exit 1; }
     # a release missing from a shallow clone would be counted from as if it were not there
-    shallow=$(git rev-parse --git-path shallow)
-    history=$(git rev-list HEAD)
-    if [[ -s "$shallow" ]] && grep -qxFf "$shallow" <<<"$history"; then
-        echo "release-next: the history is cut off: check out with fetch-depth 0" >&2; exit 1
-    fi
+    whole HEAD
     # the highest, which is not always the nearest
     last=$(git tag --merged HEAD | finals | tail -1)
     if [[ -n "$last" ]]; then
