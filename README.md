@@ -7,7 +7,7 @@ Each workflow uses these to start, then runs `just` recipes.
 |---|---|
 | `checkout` | Checks out the repository with git alone. Inputs: `ref`, `fetch-depth` (0 for all history, branches & tags), `persist-credentials`, `token` |
 | `setup-just` | Installs a hash-checked `just`, uncached, on x86_64 or aarch64 |
-| `setup-podman` | On a GitHub-hosted Ubuntu runner only, readies its rootless podman: allows user namespaces, and writes `~/.config/containers/containers.conf` for cgroupfs and a file event log |
+| `setup-podman` | On a GitHub-hosted Ubuntu runner only, readies its rootless podman: allows user namespaces, and writes `~/.config/containers/containers.conf` for cgroupfs and a file event log; under act, changes nothing |
 
 The actions other than `checkout` and `setup-just` run recipes of [just/shared.just](just/shared.just) in the
 caller's workspace, always with the `just` that `setup-just` installs, which then stays first on the PATH for the later steps. An action's inputs reach its recipe as
