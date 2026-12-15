@@ -1,0 +1,50 @@
+name: Release step
+description: Run one step of a release on a directory of files. For release.yaml & promote.yaml here, and a pull request's dry run.
+inputs:
+  step:
+    description: base, hash, recheck, sums, sign, files, draft, promote or dry-run
+    required: true
+  dir:
+    description: The directory of the release's files
+    default: ""
+  sums:
+    description: What an earlier job gave as the output sums, which the files must match
+    default: ""
+  provenance:
+    description: "sign: the bundle of actions/attest"
+    default: ""
+  workflow-ref:
+    description: "sign: the reusable workflow that signs, as its signature names it"
+    default: ""
+  unsigned:
+    description: "true: the release has no signatures, as a private repository's"
+    default: "false"
+outputs:
+  sums:
+    description: "hash, sign & files: the sums of the files"
+    value: ${{ steps.run.outputs.sums }}
+  from:
+    description: "base: the commit of the release before the run's tag, or zeros"
+    value: ${{ steps.run.outputs.from }}
+runs:
+  using: composite
+  steps:
+    - if: inputs.step == 'sign' || inputs.step == 'dry-run'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman'
+    - id: run
+      shell: bash
+      env:
+        GH_TOKEN: ${{ (inputs.step == 'draft' || inputs.step == 'promote') && github.token || '' }}
+        STEP: ${{ inputs.step }}
+        DIR: ${{ inputs.dir }}
+        SUMS: ${{ inputs.sums }}
+        PROVENANCE: ${{ inputs.provenance }}
+        WORKFLOW_REF: ${{ inputs.workflow-ref }}
+        RELEASE_UNSIGNED: ${{ inputs.unsigned == 'true' && '1' || '' }}
+      run: |
+        case "$STEP" in
+            base|promote) "$GITHUB_ACTION_PATH/../run.sh" "release-$STEP" ;;
+            hash|recheck|sums|sign|files|draft|dry-run) "$GITHUB_ACTION_PATH/../run.sh" "release-$STEP" "$DIR" ;;
+            *) echo "release-step: no step $STEP" >&2; exit 1 ;;
+        esac

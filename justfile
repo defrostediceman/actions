@@ -484,6 +484,12 @@ test-release-files:
     is "notes" "$(shared release-notes v1.1.0)" $'* fix: three\n* feat: two\n\n**Full changelog**: https://github.com/o/r/compare/v1.0.0...v1.1.0'
     is "the first release's notes" "$(shared release-notes v1.0.0)" "* feat: one"
     refuses "no tag v9.0.0 here" shared release-notes v9.0.0
+    # what is linted: the commits since it
+    base() { : > "$t/output"; GITHUB_REF=refs/tags/$1 shared release-base >/dev/null; cat "$t/output"; }
+    is "the base" "$(base v1.1.0)" "from=$(git -C "$t/repo" rev-parse 'v1.0.0^{commit}')"
+    is "a prerelease's base" "$(base v1.1.0-rc.1)" "from=$(git -C "$t/repo" rev-parse 'v1.0.0^{commit}')"
+    is "the first release's base" "$(base v1.0.0)" from=0000000000000000000000000000000000000000
+    refuses "not on a tag" env GITHUB_REF=refs/heads/main "${just[@]}" release-base
 
     git clone -q --depth 1 --branch v1.1.0 "file://$t/repo" "$t/shallow" 2>/dev/null
     refuses "the history is cut off" {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/shallow" release-notes v1.1.0

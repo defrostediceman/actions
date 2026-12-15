@@ -291,3 +291,41 @@ release-promote:
     [[ "$(printf '%s\n' "$published" "$tag" | finals | tail -1)" != "$tag" ]] || latest=true
     gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f tag_name="$tag" -F draft=false -f make_latest="$latest" >/dev/null
     echo "release-promote: $tag is published (latest: $latest)"
+
+# In CI, in a run started on a tag: gives the output `from`, the commit of the last final release
+# before the tag, or zeros if there is none: what is linted is what comes after
+[group('release')]
+release-base:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ _finals }}
+    {{ _whole }}
+    {{ _publish }}
+    on_tag
+    commit=$(git rev-parse --verify -q "refs/tags/$tag^{commit}") || { echo "release-base: no tag $tag here" >&2; exit 1; }
+    whole "$commit"
+    tags=$(git tag --merged "$commit")
+    last=$(finals <<<"$tags" | { grep -vxF -- "$tag" || true; } | tail -1)
+    from=0000000000000000000000000000000000000000
+    [[ -z "$last" ]] || from=$(git rev-parse "refs/tags/$last^{commit}")
+    echo "from=$from" >> "${GITHUB_OUTPUT:-/dev/null}"
+    echo "release-base: ${last:-the start} $from"
+
+# Takes the files the caller's build wrote in DIR as far as a release would go without publishing it:
+# handed on, signed with keys made for the run & checked. For pull requests & act. DIR is not changed.
+[group('release')]
+[positional-arguments]
+release-dry-run dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ _publish }}
+    unset GITHUB_OUTPUT GITHUB_REF
+    "${just[@]}" release-hash "$1" >/dev/null
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    cp -r -- "$1" "$work/release"
+    SUMS=$(cd "$1" && sha256sum -- *) "${just[@]}" release-recheck "$work/release"
+    if compgen -G "$work/release/*.rpm" >/dev/null; then RPM_SIGN_TEST=1 "${just[@]}" rpm-sign "$work/release"; fi
+    "${just[@]}" release-sums "$work/release"
+    RELEASE_SIGN_TEST=1 "${just[@]}" release-sign "$work/release"
+    echo "release-dry-run: $(ls "$work/release" | wc -l) files, signed as a release's would be but its provenance"

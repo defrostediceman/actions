@@ -69,6 +69,11 @@ jobs:
         with:
           dir: ${{ runner.temp }}/rpms
           test: true
+      # & a release's dry run, as a caller's pull requests use it
+      - uses: ./release-step
+        with:
+          step: dry-run
+          dir: ${{ runner.temp }}/rpms
 
   release:
     name: Release
