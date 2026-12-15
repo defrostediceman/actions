@@ -7,9 +7,6 @@ inputs:
   floor:
     description: The version to count from when there is no release tag, or only older ones, such as v0.0.0 for a first release
     default: ""
-  token:
-    description: A token with contents write, and actions write to start the workflow
-    default: ${{ github.token }}
 outputs:
   tag:
     description: The commit's release tag, made now or before; empty when nothing is released
@@ -22,5 +19,5 @@ runs:
       env:
         WORKFLOW: ${{ inputs.workflow }}
         FLOOR: ${{ inputs.floor }}
-        GH_TOKEN: ${{ inputs.token }}
+        GH_TOKEN: ${{ github.token }}
       run: '"$GITHUB_ACTION_PATH/../run.sh" release-tag'

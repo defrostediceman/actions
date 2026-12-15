@@ -1,3 +1,6 @@
+# finals: of the tags on stdin, the final releases', vMAJOR.MINOR.PATCH, lowest first
+_finals := 'finals() { { grep -E "^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$" || true; } | sort -V; }'
+
 # Fails unless TAG is vMAJOR.MINOR.PATCH, with an optional SemVer prerelease
 [group('release')]
 [positional-arguments]
@@ -15,17 +18,20 @@ release-check-tag tag:
 release-next:
     #!/usr/bin/env bash
     set -euo pipefail
+    {{ _finals }}
     final='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
     floor=${FLOOR:-}
     [[ -z "$floor" || "$floor" =~ $final ]] || { echo "release-next: the floor, $floor, is not vMAJOR.MINOR.PATCH" >&2; exit 1; }
     # a release missing from a shallow clone would be counted from as if it were not there
     shallow=$(git rev-parse --git-path shallow)
-    if [[ -s "$shallow" ]] && grep -qxFf "$shallow" < <(git rev-list HEAD); then
+    history=$(git rev-list HEAD)
+    if [[ -s "$shallow" ]] && grep -qxFf "$shallow" <<<"$history"; then
         echo "release-next: the history is cut off: check out with fetch-depth 0" >&2; exit 1
     fi
-    if last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' 2>/dev/null); then
-        [[ "$last" =~ $final ]] || { echo "release-next: the last release tag, $last, is not vMAJOR.MINOR.PATCH" >&2; exit 1; }
-        range=$last..HEAD
+    # the highest, which is not always the nearest
+    last=$(git tag --merged HEAD | finals | tail -1)
+    if [[ -n "$last" ]]; then
+        range=refs/tags/$last..HEAD
         [[ -z "$floor" ]] || last=$(printf '%s\n' "$last" "$floor" | sort -V | tail -1)
     elif [[ -n "$floor" ]]; then
         last=$floor range=HEAD
@@ -34,6 +40,10 @@ release-next:
     fi
     [[ "$last" =~ $final ]]
     major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+    # a file, as the messages are parted by NULs & a failure in <(...) would go unseen
+    messages=$(mktemp)
+    trap 'rm -f -- "$messages"' EXIT
+    git log -z --format=%B "$range" > "$messages"
     # 1 a patch, 2 a minor, 3 a major
     bump=0 re='^([a-z]+)(\([^)]*\))?(!)?: '
     while IFS= read -r -d '' message; do
@@ -47,7 +57,7 @@ release-next:
         elif [[ "$message" == 'Revert "'* ]]; then b=1
         fi
         (( b <= bump )) || bump=$b
-    done < <(git log -z --format=%B "$range")
+    done < "$messages"
     # before 1.0 a breaking change is a minor
     (( major > 0 || bump < 3 )) || bump=2
     case $bump in
@@ -58,16 +68,20 @@ release-next:
 
 # In CI, on a push to main: tags the commit with the next release's tag, if it calls for one, and
 # starts WORKFLOW on that tag, since a tag the workflow's token makes starts none by itself. Run
-# again, it starts WORKFLOW on a tag here that has neither a release nor a run. With no WORKFLOW it
+# again, it starts WORKFLOW on a tag here that has no release & no run in progress. With no WORKFLOW it
 # only tags. Under act it only says what it would do. The tag, if any, is the output `tag`.
 [group('release')]
 release-tag:
     #!/usr/bin/env bash
     set -euo pipefail
+    {{ _finals }}
     just=({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --working-directory "$PWD")
     workflow=${WORKFLOW:-}
     [[ -z "$workflow" || "$workflow" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*\.ya?ml$ ]] \
         || { echo "release-tag: $workflow is no workflow file's name" >&2; exit 1; }
+    # before a tag is made that nothing would release
+    [[ -z "$workflow" ]] || git cat-file -e "HEAD:.github/workflows/$workflow" 2>/dev/null \
+        || { echo "release-tag: there is no .github/workflows/$workflow here" >&2; exit 1; }
     if [[ "${ACT:-}" == true ]]; then
         tag=$("${just[@]}" release-next)
         echo "release-tag: under act: would release ${tag:-nothing}"
@@ -79,11 +93,13 @@ release-tag:
     output() { echo "tag=$1" >> "${GITHUB_OUTPUT:-/dev/null}"; }
     start() { gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$1"; }
 
-    tag=$(git tag --points-at HEAD --list 'v[0-9]*' | { grep -v -- - || true; } | sort -V | tail -1)
+    tag=$(git tag --points-at HEAD | finals | tail -1)
     if [[ -n "$tag" ]]; then
         output "$tag"
         [[ -n "$workflow" ]] || { echo "release-tag: this commit is $tag"; exit 0; }
-        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "release-tag: $tag is released"; exit 0; fi
+        if found=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1); then echo "release-tag: $tag is released"; exit 0; fi
+        # any other failure says nothing of whether it is released
+        [[ "$found" == *"release not found"* ]] || { echo "release-tag: looking for the release of $tag: $found" >&2; exit 1; }
         running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --branch "$tag" --json status \
             --jq '[.[] | select(.status != "completed")] | length')
         if (( running > 0 )); then echo "release-tag: $tag is being released"; exit 0; fi
@@ -91,6 +107,9 @@ release-tag:
         echo "release-tag: started $workflow on $tag"
         exit 0
     fi
+    # an older push run again: its commits are in a later release, which its version would come after
+    later=$(git tag --contains HEAD | finals | sed -n 1p)
+    [[ -z "$later" ]] || { echo "release-tag: already released in $later"; exit 0; }
     tag=$("${just[@]}" release-next)
     [[ -n "$tag" ]] || { echo "release-tag: nothing to release"; exit 0; }
     object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" -f message="$tag" -f object="$head" -f type=commit --jq .sha)
@@ -116,7 +135,8 @@ verify-tag:
     jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" \
         '.tag == $tag and .object.type == "commit" and .object.sha == $commit' <<<"$info" >/dev/null \
         || fail "$tag does not name $GITHUB_SHA"
-    git rev-parse --verify -q origin/main >/dev/null || fail "origin/main is not here: check out with fetch-depth 0"
-    git merge-base --is-ancestor "$GITHUB_SHA" origin/main || fail "$tag is not on main"
+    # by its full name: a tag called origin/main would be found before the branch
+    git rev-parse --verify -q refs/remotes/origin/main >/dev/null || fail "origin/main is not here: check out with fetch-depth 0"
+    git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || fail "$tag is not on main"
     printf 'tag=%s\ncommit=%s\n' "$tag" "$GITHUB_SHA" >> "${GITHUB_OUTPUT:-/dev/null}"
     echo "verify-tag: $tag is annotated, names $GITHUB_SHA & is on main"
