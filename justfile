@@ -58,12 +58,28 @@ test-lint:
     FROM=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef rejects "a FROM that is no commit"
     FROM=--all rejects "a FROM that is an option"
     FROM=0000000000000000000000000000000000000000 TO=HEAD lint
-    # a shallow clone cannot lint a range back to the first commit, but can lint its last commit
-    shallow=$(mktemp -d)
-    git clone -q --depth 2 "file://$PWD" "$shallow/repo"
-    ( cd "$shallow/repo" && FROM=$(git rev-parse HEAD~1) TO=HEAD lint >/dev/null )
-    ( cd "$shallow/repo" && FROM=0000000000000000000000000000000000000000 TO=HEAD rejects "a range cut off by a shallow clone" )
-    rm -rf "$shallow"
+    # shallow clones, from a repository made here: three commits on main, the first not conventional,
+    # and a branch off the second
+    t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' EXIT
+    git init -q -b main "$t/src"
+    for m in "old work" "fix: two" "fix: three"; do git -C "$t/src" commit -q --allow-empty -m "$m"; done
+    git -C "$t/src" checkout -q -b pr main~1
+    git -C "$t/src" commit -q --allow-empty -m "feat: pr"
+    git clone -q --depth 2 --branch main "file://$t/src" "$t/depth2"
+    # cut inside the range: the last commit lints, a range back to the start does not
+    ( cd "$t/depth2" && FROM=$(git rev-parse HEAD~1) TO=HEAD lint >/dev/null )
+    ( cd "$t/depth2" && FROM=0000000000000000000000000000000000000000 TO=HEAD rejects "a range cut off inside" )
+    # cut below FROM on a branch that left its line: "old work" would be linted
+    git clone -q "file://$t/src" "$t/cut"
+    git -C "$t/cut" fetch -q --depth 1 origin main
+    ( cd "$t/cut" && FROM=origin/main TO=origin/pr rejects "a range cut off below FROM" )
+    # a cut that is not the range's: another repository's commit fetched at depth 1
+    git clone -q "file://$t/src" "$t/other"
+    git init -q -b main "$t/elsewhere" && git -C "$t/elsewhere" commit -q --allow-empty -m "x" \
+        && git -C "$t/elsewhere" commit -q --allow-empty -m "y"
+    git -C "$t/other" fetch -q --depth 1 "file://$t/elsewhere" main
+    ( cd "$t/other" && FROM=origin/main~1 TO=origin/main lint >/dev/null )
     echo "test-lint: ok"
 
 # A tiny RPM in DIR, for testing rpm-sign
