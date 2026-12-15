@@ -6,4 +6,5 @@
 import 'act.just'
 import 'lint.just'
 import 'rpm.just'
+import 'sysext.just'
 import 'runner.just'

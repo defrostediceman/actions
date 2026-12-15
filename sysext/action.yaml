@@ -1,0 +1,48 @@
+name: Sysext
+description: Build a systemd-sysext image from a directory tree or RPMs, labelled, reproducible & checked.
+inputs:
+  name:
+    description: The extension's name; the image is <out>/<name>-<version>[-<arch>].raw
+    required: true
+  version:
+    description: Its version, as it appears in the file name
+    required: true
+  tree:
+    description: A directory holding usr/ and/or opt/, such as a staged install; or give rpms
+    default: ""
+  rpms:
+    description: RPM files or directories of them, separated by spaces, unpacked into one image; or give tree
+    default: ""
+  arch:
+    description: "x86-64 or arm64 for an image of one architecture's binaries; empty for any"
+    default: ""
+  id:
+    description: The os-release ID of hosts that merge it; _any for every distribution
+    default: _any
+  version-id:
+    description: The os-release VERSION_ID those hosts must have; needed unless id is _any
+    default: ""
+  out:
+    description: The directory the image is written to
+    default: dist
+outputs:
+  image:
+    description: The path of the image
+    value: ${{ steps.build.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - id: build
+      shell: bash
+      env:
+        OUT: ${{ inputs.out }}
+        SYSEXT_NAME: ${{ inputs.name }}
+        SYSEXT_VERSION: ${{ inputs.version }}
+        SYSEXT_TREE: ${{ inputs.tree }}
+        SYSEXT_RPMS: ${{ inputs.rpms }}
+        SYSEXT_ARCH: ${{ inputs.arch }}
+        SYSEXT_ID: ${{ inputs.id }}
+        SYSEXT_VERSION_ID: ${{ inputs.version-id }}
+      run: |
+        "$GITHUB_ACTION_PATH/../run.sh" setup-podman
+        "$GITHUB_ACTION_PATH/../run.sh" sysext "$OUT"

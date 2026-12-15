@@ -124,3 +124,97 @@ test-rpm-sign:
     refuses "is not the key of" env RPM_SIGNING_KEY="$(<"$dir/key/private")" just --justfile just/shared.just rpm-sign "$dir/other"
     refuses "RPM_SIGNING_KEY is not set" env RPM_SIGNING_KEY= just --justfile just/shared.just rpm-sign "$dir/other"
     echo "test-rpm-sign: ok"
+
+# Run in CI: sysext builds the same image twice from a tree, labels it, builds one from an RPM, and
+# refuses what would not merge
+test-sysext:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d)
+    trap 'rm -rf -- "$dir"' EXIT
+    sysext() { env SOURCE_DATE_EPOCH=1700000000 SYSEXT_NAME=sysext-test SYSEXT_VERSION=1.0 "$@" just --justfile just/shared.just sysext "$dir/out"; }
+    refuses() {
+        local why=$1 out; shift
+        if out=$(sysext "$@" 2>&1); then echo "test-sysext: accepted $why" >&2; exit 1; fi
+        grep -q "$why" <<<"$out" || { echo "test-sysext: refused, but not for $why: $out" >&2; exit 1; }
+    }
+    image=$(just --justfile just/shared.just _sysext-image)
+    inspect() { podman run --rm --security-opt label=disable -v "$dir/out:/out:ro" "$image" bash -euo pipefail -c "$1"; }
+
+    # from a tree, the same bytes twice, for any architecture or one
+    install -D -m 0755 /dev/stdin "$dir/tree/usr/bin/sysext-test-hello" <<< $'#!/bin/sh\necho sysext-test-ok'
+    ln "$dir/tree/usr/bin/sysext-test-hello" "$dir/tree/usr/bin/sysext-test-zz-hard"
+    ln -s sysext-test-hello "$dir/tree/usr/bin/sysext-test-soft"
+    sysext SYSEXT_TREE="$dir/tree"
+    a=$(sha256sum < "$dir/out/sysext-test-1.0.raw")
+    sysext SYSEXT_TREE="$dir/tree"
+    [[ $(sha256sum < "$dir/out/sysext-test-1.0.raw") == "$a" ]] || { echo "test-sysext: not reproducible" >&2; exit 1; }
+    sysext SYSEXT_TREE="$dir/tree" SYSEXT_ARCH=x86-64
+    inspect '
+        listing=$(unsquashfs -pf /dev/stdout /out/sysext-test-1.0.raw)
+        grep -aqx "usr/bin/sysext-test-hello x security.selinux=system_u:object_r:bin_t:s0" <<<"$listing"
+        grep -aqx "usr/bin/sysext-test-zz-hard L usr/bin/sysext-test-hello" <<<"$listing"
+        grep -aqx "usr/lib/extension-release.d/extension-release.sysext-test x user.extension-release.strict=false" <<<"$listing"
+        [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system'\'' ]]
+        [[ $(unsquashfs -cat /out/sysext-test-1.0-x86-64.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nARCHITECTURE=x86-64\nSYSEXT_SCOPE=system'\'' ]]'
+
+    # from an RPM, for one Fedora release
+    mkdir "$dir/rpms" "$dir/sgid"
+    podman run --rm --security-opt label=disable -v "$dir/rpms:/out" -v "$dir/sgid:/sgid" {{ fedora_image }} bash -euo pipefail -c '
+        dnf -q install -y rpm-build >/dev/null
+        printf "%s\n" "Name: sysext-test" "Version: 1" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
+            "%description" "test" "%install" "install -D -m 0644 /dev/null %{buildroot}/usr/share/sysext-test/data" \
+            "%files" "/usr/share/sysext-test/data" > /tmp/t.spec
+        rpmbuild -bb --define "_rpmdir /tmp/rpms" /tmp/t.spec >/dev/null 2>&1
+        cp /tmp/rpms/noarch/*.rpm /out/
+        # a setgid file of the tty group, which an image owned by root would make setgid root
+        printf "%s\n" "Name: sysext-sgid" "Version: 1" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
+            "%description" "test" "%install" "install -D -m 0755 /dev/null %{buildroot}/usr/bin/sysext-sgid" \
+            "%files" "%attr(2755,root,tty) /usr/bin/sysext-sgid" > /tmp/s.spec
+        rpmbuild -bb --define "_rpmdir /tmp/sgid" /tmp/s.spec >/dev/null 2>&1
+        cp /tmp/sgid/noarch/*.rpm /sgid/'
+    rm -f "$dir/out/sysext-test-1.0.raw"
+    sysext SYSEXT_RPMS="$dir/rpms" SYSEXT_ID=fedora SYSEXT_VERSION_ID=45
+    inspect '
+        listing=$(unsquashfs -pf /dev/stdout /out/sysext-test-1.0.raw)
+        grep -aq "^usr/share/sysext-test/data R " <<<"$listing"
+        [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=fedora\nVERSION_ID=45\nSYSEXT_SCOPE=system'\'' ]]'
+
+    # what would not merge, or merge nowhere
+    just test-rpm-build "$dir/empty"
+    refuses "neither /usr nor /opt" SYSEXT_RPMS="$dir/empty"
+    install -D -m 0644 /dev/null "$dir/etc-tree/etc/sysext-test.conf"
+    install -D -m 0644 /dev/null "$dir/etc-tree/usr/share/sysext-test/x"
+    refuses "only /usr and /opt merge" SYSEXT_TREE="$dir/etc-tree"
+    install -D -m 0644 /dev/null "$dir/own/usr/lib/extension-release.d/extension-release.sysext-test"
+    refuses "the builder writes it" SYSEXT_TREE="$dir/own"
+    refuses "needs SYSEXT_VERSION_ID" SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora
+    refuses "not both or neither" SYSEXT_TREE="$dir/tree" SYSEXT_RPMS="$dir/rpms"
+    refuses "not both or neither"
+    refuses "SYSEXT_NAME must be" SYSEXT_TREE="$dir/tree" SYSEXT_NAME=../x
+    refuses "SYSEXT_ARCH is" SYSEXT_TREE="$dir/tree" SYSEXT_ARCH=amd64
+    install -D -m 0644 /dev/null "$dir/osr/usr/lib/os-release"
+    refuses "would replace the host" SYSEXT_TREE="$dir/osr"
+    install -D -m 0644 /dev/null "$dir/space/usr/share/a b"
+    refuses "paths with spaces" SYSEXT_TREE="$dir/space"
+    refuses "would become root" SYSEXT_RPMS="$dir/sgid"
+    mkdir -p "$dir/dup/a" "$dir/dup/b"
+    cp "$dir/rpms/"*.rpm "$dir/dup/a/"; cp "$dir/rpms/"*.rpm "$dir/dup/b/"
+    refuses "two RPMs named" SYSEXT_RPMS="$dir/dup/a $dir/dup/b"
+    echo "test-sysext: ok"
+
+# CI runners only: merges the image the sysext action built into this host's /usr, runs its
+# program from there, and unmerges it
+test-sysext-merge image:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "${CI:-}" == true && "${ACT:-}" != true ]] || { echo "test-sysext-merge changes /usr: GitHub's runners only" >&2; exit 1; }
+    [[ ! -e /usr/bin/sysext-test-hello ]] || { echo "test-sysext-merge: /usr/bin/sysext-test-hello is there already" >&2; exit 1; }
+    # under its own name, NAME-VERSION.raw, as a host gets it
+    target=/run/extensions/$(basename "{{ image }}")
+    sudo install -D -m 0644 "{{ image }}" "$target"
+    trap 'sudo systemd-sysext unmerge || true; sudo rm -f "$target"' EXIT
+    sudo systemd-sysext refresh
+    systemd-sysext status
+    [[ $(/usr/bin/sysext-test-hello) == sysext-test-ok ]]
+    echo "test-sysext-merge: ok"
