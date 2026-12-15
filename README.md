@@ -30,7 +30,7 @@ requests that pass CI. `just ci` lints the scripts and workflows.
 on this host, as CI would: by default every job of `.github/workflows/ci.yaml` for a pull request against
 `origin/main`; `list` names the jobs. It runs a clean clone with the tracked edits, with a pinned, hash-checked act,
 a throwaway `HOME` and no secrets, and fetches the shared actions from `main` as CI does; `ACTIONS=<path>` runs a
-local copy of this repository in their place. It needs Linux, podman and `origin/main` fetched. The steps run
+local copy of this repository in their place. It needs Linux, podman, the network (act fetches the actions each run) and `origin/main` fetched. The steps run
 as you, on this host, with your files and session: run only branches you trust.
 
 Under act a workflow runs on the host, so every shared action leaves the host as it is, and a repository gates
