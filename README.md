@@ -32,20 +32,31 @@ on this host, as CI would: by default every job of `.github/workflows/ci.yaml` f
 a throwaway `HOME` and no secrets, and fetches the shared actions from `main` as CI does; `ACTIONS=<path>` runs a
 local copy of this repository in their place. It needs Linux, podman and `origin/main` fetched.
 
-Under act a workflow runs on the host, so every shared action leaves the host as it is, and a step that needs
-GitHub alone, such as signing or attestation, is skipped with `if: ${{ !env.ACT }}`.
+Under act a workflow runs on the host, so every shared action leaves the host as it is, and a repository gates
+with `if: ${{ !env.ACT }}` each step of its own that would change the host, or that needs GitHub alone, such as
+signing or attestation. `sudo` fails under `just act`, saying which step to gate. Podman's images stay in the
+real `XDG_DATA_HOME`, and every job runs on this host's architecture, whatever its label.
 
 A repository gets `just act` with this recipe:
 
 ```just
 # CI under act, with the shared actions: just act [JOB] [WORKFLOW] [EVENT]
+[positional-arguments]
 act *args:
     #!/usr/bin/env bash
     set -euo pipefail
     d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
-    [[ -d "$d/.git" ]] || git clone -q https://github.com/defrostediceman/actions "$d"
-    git -C "$d" fetch -q origin main && git -C "$d" checkout -q --detach FETCH_HEAD
-    exec just --justfile "$d/just/shared.just" --working-directory . act "$@"
+    if [[ ! -d "$d/.git" ]]; then
+        rm -rf "$d.new"
+        git clone -q https://github.com/defrostediceman/actions "$d.new"
+        rm -rf "$d" && mv "$d.new" "$d"
+    elif git -C "$d" fetch -q origin main; then
+        git -C "$d" checkout -q --detach FETCH_HEAD
+    else
+        echo "act: offline, using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
+    fi
+    # the shared actions at the same commit as the recipe
+    ACTIONS=$d exec just --justfile "$d/just/shared.just" --working-directory . act "$@"
 ```
 
 ## RPM signing key

@@ -47,18 +47,32 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
 
     git clone -q --no-hardlinks . "$work/repo"
     # act takes the repository's name from origin
-    git -C "$work/repo" remote set-url origin "$(git remote get-url origin)"
+    origin=$(git remote get-url origin 2>/dev/null) || { echo "act: needs an origin remote, as on GitHub" >&2; exit 2; }
+    git -C "$work/repo" remote set-url origin "$origin"
     git diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$head" \
         | git -C "$work/repo" apply --index --allow-empty --whitespace=nowarn
     if [[ "$event" == pull_request ]]; then
         printf '{"pull_request":{"title":"%s","base":{"ref":"main","sha":"%s"},"head":{"ref":"local","sha":"%s"}}}\n' \
-            "$(git log -1 --format=%s "$head" | sed 's/[\\"]/\\&/g')" "$base" "$head" > "$work/event.json"
+            "$(git log -1 --format=%s "$head" | tr -d '\000-\037' | sed 's/[\\"]/\\&/g')" "$base" "$head" > "$work/event.json"
     else
         printf '{"ref":"refs/heads/main","before":"%s","after":"%s"}\n' "$base" "$head" > "$work/event.json"
     fi
     printf 'act: %s of %s for %s, at %.10s with tracked edits, against origin/main %.10s\n' \
         "$job" "$workflow" "$event" "$head" "$base"
-    mkdir "$work/home" "$work/artifacts"
+    mkdir "$work/home" "$work/artifacts" "$work/bin"
+    # steps run on this host: one that would change it as root stops here, not on the host
+    cat > "$work/bin/sudo" <<'SHIM'
+    #!/bin/sh
+    echo "act: sudo $* would change this host: gate that step with if: \${{{{ !env.ACT }}" >&2
+    exit 1
+    SHIM
+    chmod +x "$work/bin/sudo"
+    # every job runs on this host's architecture, whatever its label says
+    if grep -Eq 'ubuntu-[0-9.]+-arm' "$workflow" && [[ "$arch" != arm64 ]]; then
+        echo "act: warning: the arm jobs run on this x86_64 host, so they prove nothing about arm" >&2
+    elif grep -Eq 'ubuntu-(latest|[0-9.]+)([^-]|$)' "$workflow" && [[ "$arch" == arm64 ]]; then
+        echo "act: warning: the x86_64 jobs run on this arm64 host, so they prove nothing about x86_64" >&2
+    fi
     cd "$work/repo"
     # the shared actions as they are in a local copy, not on GitHub: ACTIONS, or this clone when it
     # is the actions repository itself
@@ -69,8 +83,9 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
         local=(--local-repository "defrostediceman/actions@main=$work/repo")
     fi
     # every GitHub-hosted label runs here, on this host, as act's self-hosted; the checkout action
-    # copies ACT_SOURCE into each job's workspace
-    env -i PATH="$PATH" HOME="$work/home" USER="${USER:-$(id -un)}" LANG=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" \
+    # copies ACT_SOURCE into each job's workspace. XDG_DATA_HOME & XDG_RUNTIME_DIR are the real
+    # ones, so rootless podman finds its images & socket: what a step writes there stays.
+    env -i PATH="$work/bin:$PATH" HOME="$work/home" USER="${USER:-$(id -un)}" LANG=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" \
         XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
         "$act" "$event" -W "$workflow" -e "$work/event.json" "${select[@]}" \
         -P ubuntu-24.04=-self-hosted -P ubuntu-24.04-arm=-self-hosted -P ubuntu-latest=-self-hosted \
