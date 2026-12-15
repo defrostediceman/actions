@@ -69,3 +69,28 @@ jobs:
         with:
           dir: ${{ runner.temp }}/rpms
           test: true
+
+  sysext:
+    name: Sysext
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+      - uses: ./checkout
+      - uses: ./setup-podman
+      - uses: ./setup-just
+      - run: just test-sysext
+      # the action itself, as a caller uses it
+      - run: install -D -m 0755 /dev/stdin "$RUNNER_TEMP/tree/usr/bin/sysext-test-hello" <<< $'#!/bin/sh\necho sysext-test-ok'
+      - id: sysext
+        uses: ./sysext
+        with:
+          name: sysext-test
+          version: "1.0"
+          tree: ${{ runner.temp }}/tree
+          out: ${{ runner.temp }}/out
+      # it merges into /usr, so on GitHub's throwaway runners only
+      - if: ${{ !env.ACT }}
+        run: just test-sysext-merge "$IMAGE"
+        env:
+          IMAGE: ${{ steps.sysext.outputs.image }}
