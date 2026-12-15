@@ -13,6 +13,9 @@ if [[ "${ACT:-}" == true ]]; then
     git -C "$GITHUB_WORKSPACE" log -1 --format='under act: %H with tracked edits'
     exit 0
 fi
+# Only GitHub takes the mask below out of the output: anywhere else it would print the token.
+[[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "checkout runs in GitHub Actions only" >&2; exit 1; }
+
 [[ "$INPUT_FETCH_DEPTH" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::fetch-depth must be a number"; exit 1; }
 [[ "$INPUT_REF" != -* && "$INPUT_REF" != *:* ]] || { echo "::error::ref must be a commit or ref name"; exit 1; }
 
