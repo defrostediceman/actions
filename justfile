@@ -447,7 +447,7 @@ test-release-files:
     while [[ "$1" != */cosign:* ]]; do echo "$1" >> "$FAKE/podman"; shift; done; shift
     echo "$*" >> "$FAKE/cosign.log"
     case "$1" in
-        sign-blob) echo signed > "$dir/$4" ;;
+        sign-blob) while [[ "$1" != --bundle ]]; do shift; done; echo signed > "$dir/$2" ;;
         verify-*) ! grep -qsxF -- "${*: -1}" "$FAKE/bad" || { echo "bad signature" >&2; exit 1; } ;;
     esac
     SH
