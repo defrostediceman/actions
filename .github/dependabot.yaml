@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directories: ["/", "/checkout", "/setup-just"]
+    directories: ["/", "/checkout", "/lint", "/setup-just", "/setup-podman"]
     schedule:
       interval: weekly
     cooldown:
@@ -11,3 +11,11 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: "ci(deps)"
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"

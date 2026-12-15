@@ -1,0 +1,21 @@
+name: Lint
+description: Lint a pull request title, or every commit in a range, as conventional commits.
+inputs:
+  title:
+    description: A title to lint, such as the pull request's, for a repository that squash-merges
+    default: ""
+  from:
+    description: The commit before the range to lint, when no title is given; needs fetch-depth 0
+    default: ""
+  to:
+    description: The last commit of the range
+    default: HEAD
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TITLE: ${{ inputs.title }}
+        FROM: ${{ inputs.from }}
+        TO: ${{ inputs.to }}
+      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman lint'

@@ -3,4 +3,5 @@
 # A recipe that runs another calls {{ just_executable() }} --justfile {{ justfile() }}, never a bare
 # `just`, which would find the caller's justfile, or no just at all.
 
+import 'lint.just'
 import 'runner.just'

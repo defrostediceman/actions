@@ -37,3 +37,25 @@ test-podman:
     podman run --rm --network=none {{ busybox }} true
     grep -q cgroupfs ~/.config/containers/containers.conf
     echo "podman ok"
+
+# Run in CI after ./lint: titles & ranges pass or fail as they should
+test-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    lint() { just --justfile just/shared.just lint; }
+    # with ! a failure would not stop the script
+    rejects() { if lint >/dev/null 2>&1; then echo "test-lint: accepted $1" >&2; exit 1; fi; }
+    TITLE="feat(lint): a conventional title & more" lint
+    TITLE='Revert "feat(lint): a conventional title"' lint
+    TITLE="Not conventional." rejects "a title that is not conventional"
+    TITLE="feat: $(printf 'x%.0s' {1..100})" rejects "a title over 100 characters"
+    TITLE="feat(lint): this + that" rejects "a + for and"
+    TITLE="revert whatever" rejects "a title starting revert"
+    TITLE="fixup! feat: x" rejects "a fixup title"
+    TITLE="Merge branch x into y" rejects "a merge title"
+    FROM=$(git rev-list --max-parents=0 HEAD) TO=HEAD lint
+    FROM= TITLE= rejects "neither a title nor a range"
+    FROM=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef rejects "a FROM that is no commit"
+    FROM=--all rejects "a FROM that is an option"
+    FROM=0000000000000000000000000000000000000000 TO=HEAD lint
+    echo "test-lint: ok"
