@@ -1,0 +1,30 @@
+name: Tag
+
+# Versions this repository from its conventional commits. Its callers use main: the tags say what
+# changed, & nothing is built from them.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+        with:
+          fetch-depth: 0
+      - uses: defrostediceman/actions/release-tag@main
+        with:
+          workflow: ""
+          floor: v0.0.0
