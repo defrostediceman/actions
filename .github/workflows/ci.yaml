@@ -70,6 +70,18 @@ jobs:
           dir: ${{ runner.temp }}/rpms
           test: true
 
+  release:
+    name: Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+      - uses: ./checkout
+        with:
+          fetch-depth: 0
+      - uses: ./setup-just
+      - run: just test-release-tag
+
   sysext:
     name: Sysext
     runs-on: ubuntu-24.04

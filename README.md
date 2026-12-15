@@ -7,6 +7,8 @@ Each workflow uses these to start, then runs `just` recipes.
 |---|---|
 | `checkout` | Checks out the repository with git alone. Inputs: `ref`, `fetch-depth` (0 for all history, branches & tags), `persist-credentials`, `token`. Under `just act`, copies the code under test instead |
 | `setup-just` | Installs a hash-checked `just`, uncached, on x86_64 or aarch64 |
+| `release-tag` | On a push to `main`, works out the next version from the conventional commits since the last release (a breaking change is a major, or a minor before 1.0; `feat` a minor; `fix`, `perf`, `revert` & GitHub's Revert button a patch; anything else releases nothing), makes the annotated tag through the API, and starts `workflow` (default `release.yaml`; empty only tags) on it. Run again, it starts a release that never ran. `floor` is the version to count from when there is no release yet, such as `v0.0.0`, or only older ones. Output: `tag`. Needs `fetch-depth: 0`, `contents: write` & `actions: write`. Under act, only says what it would release |
+| `verify-tag` | In a run started on a tag, fails unless the tag is a release's, annotated, on `main` and names the run's commit. Outputs: `tag`, `commit`. Needs `fetch-depth: 0`; skip it under act |
 | `rpm-sign` | Signs every RPM in `dir` with the shared post-quantum key, `key` (the `RPM_SIGNING_KEY` secret of a tag-only `release` environment), as rpm 6's v6 signatures, then checks each against [the published key](#rpm-signing-key): a key that is not its private half fails. `test: true` signs with a key made for the run, for dry runs & act. Any signature already there is replaced. Test signing is refused on a `v*` tag, unless under act. Runs `setup-podman` first, so only where that runs. Sign before the sums & Sigstore signatures, since it changes the files. The job needs `environment: release`, and a reusable workflow's caller must still pass the secret: one it does not pass is empty |
 | `sysext` | Builds a [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html) image, `<out>/<name>-<version>[-<arch>].raw`, from `tree` (a directory holding `usr/` and/or `opt/`) or `rpms` (RPM files or directories, unpacked together). It writes the extension-release from `id` (`_any`, the default, for every distribution, or an os-release ID with `version-id`) and `arch` (`x86-64`, `arm64` or empty for any), gives every path the label Fedora's SELinux policy gives it, and is reproducible from `SOURCE_DATE_EPOCH`, the newest RPM's build time or the last commit. It refuses what would not merge or would merge unsafely: anything outside `/usr` and `/opt`, a `/usr/lib/os-release` or extension-release of its own, a setuid or setgid file of an owner other than root, file capabilities, and paths with spaces, quotes or backslashes. It warns that RPM scriptlets, triggers and `%ghost` files are left out. `id: _any` needs systemd 252 or later. Reproducible for one build of its tools image, which follows the pinned Fedora 45 with that day's packages. Output `image`: the image's path. Runs `setup-podman` first, so only where that runs. Sums & signatures are the caller's |
 | `setup-podman` | On a GitHub-hosted Ubuntu runner only, readies its rootless podman: allows user namespaces, and writes `~/.config/containers/containers.conf` for cgroupfs and a file event log; under act, changes nothing |
@@ -25,6 +27,32 @@ steps:
 
 Use `@main`: a change here reaches every repository at once, and `main` takes changes only through pull
 requests that pass CI. `just ci` lints the scripts and workflows.
+
+A repository tags its releases with this workflow, and no release pull request or hand-made tag:
+
+```yaml
+name: Tag
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tag
+  cancel-in-progress: false
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+        with:
+          fetch-depth: 0
+      - uses: defrostediceman/actions/release-tag@main
+```
 
 ## Running CI locally with act
 

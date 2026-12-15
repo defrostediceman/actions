@@ -1,0 +1,21 @@
+name: Verify tag
+description: Fail unless this run's tag is a release's, annotated, on main and names the run's commit.
+inputs:
+  token:
+    description: A token with contents read
+    default: ${{ github.token }}
+outputs:
+  tag:
+    description: The run's tag
+    value: ${{ steps.verify.outputs.tag }}
+  commit:
+    description: The commit it names
+    value: ${{ steps.verify.outputs.commit }}
+runs:
+  using: composite
+  steps:
+    - id: verify
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: '"$GITHUB_ACTION_PATH/../run.sh" verify-tag'
