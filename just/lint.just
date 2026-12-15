@@ -2,12 +2,14 @@ _pin := 'v=$(sed -nE "s/^FROM[[:space:]]+([^[:space:]]+)[[:space:]]+AS[[:space:]
 commitlint_image := shell(_pin, source_directory() / "../Containerfile", "commitlint")
 commitlint_config := source_directory() / "../commitlint.config.mjs"
 
-# Lints TITLE as conventional, or else every commit of FROM..TO, each message as one
+# Lints TITLE as conventional, or else every commit of FROM..TO but merges, each message as one
 [group('lint')]
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    commitlint=(podman run --rm -i -v "{{ commitlint_config }}:/etc/commitlint/commitlint.config.mjs:ro,z"
+    # label=disable, not :z, which would relabel the file on the host
+    commitlint=(podman run --rm -i --security-opt label=disable
+        -v "{{ commitlint_config }}:/etc/commitlint/commitlint.config.mjs:ro"
         {{ commitlint_image }} --config /etc/commitlint/commitlint.config.mjs)
     if [[ -n "${TITLE:-}" ]]; then
         printf '%s\n' "$TITLE" | "${commitlint[@]}"
@@ -23,5 +25,5 @@ lint:
     while IFS= read -r c; do
         git log -1 --format=%B "$c" | "${commitlint[@]}" || { echo "lint: commit $c" >&2; exit 1; }
         n=$((n + 1))
-    done < <(git rev-list --reverse "${range[@]}")
+    done < <(git rev-list --reverse --no-merges "${range[@]}")
     echo "lint: $n commits ok"

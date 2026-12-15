@@ -1,5 +1,11 @@
 export default {
   extends: ['@commitlint/config-conventional'],
+  plugins: [{
+    rules: {
+      // "&" for "and" in a title, never "+"
+      'header-no-plus': ({header}) => [!/(^|\s)\+(\s|$)/.test(header ?? ''), 'use "&", not "+"'],
+    },
+  }],
   rules: {
     'type-enum': [2, 'always', [
       'feat', 'fix', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'chore', 'revert',
@@ -11,6 +17,7 @@ export default {
     // off: acronyms such as VM, TPM and DHCP fail every case rule
     'subject-case': [0],
     'header-max-length': [2, 'always', 100],
+    'header-no-plus': [2, 'always'],
     'body-max-line-length': [2, 'always', 200],
     'footer-max-line-length': [2, 'always', 200],
   },

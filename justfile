@@ -42,10 +42,14 @@ test-podman:
 test-lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    lint() { just --justfile just/shared.just lint >/dev/null 2>&1; }
-    TITLE="feat(lint): a conventional title" lint
-    ! TITLE="Not conventional." lint
-    ! TITLE="feat: $(printf 'x%.0s' {1..100})" lint
+    lint() { just --justfile just/shared.just lint; }
+    # with ! a failure would not stop the script
+    rejects() { if lint >/dev/null 2>&1; then echo "test-lint: accepted $1" >&2; exit 1; fi; }
+    TITLE="feat(lint): a conventional title & more" lint
+    TITLE='Revert "feat(lint): a conventional title"' lint
+    TITLE="Not conventional." rejects "a title that is not conventional"
+    TITLE="feat: $(printf 'x%.0s' {1..100})" rejects "a title over 100 characters"
+    TITLE="feat(lint): this + that" rejects "a + for and"
     FROM=$(git rev-list --max-parents=0 HEAD) TO=HEAD lint
-    ! FROM= TITLE= lint
-    echo "lint ok"
+    FROM= TITLE= rejects "neither a title nor a range"
+    echo "test-lint: ok"
