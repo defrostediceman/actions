@@ -468,6 +468,13 @@ test-release-files:
     # under act a tag's run is a dry run
     cp -r "$t/d" "$t/act"; rm "$t/act/"*.sigstore.json
     ACT=true RELEASE_SIGN_TEST=1 GITHUB_OUTPUT='' "${keyless[@]}" release-sign "$t/act" >/dev/null || die "no test signing under act"
+    cp -r "$t/d" "$t/two"; echo garbage > "$t/two/zz-provenance.sigstore.json"
+    refuses "not exactly a release's files" "${keyless[@]}" release-verify "$t/two"
+    rm "$t/two/zz-provenance.sigstore.json"; mv "$t/two/r-v1.1.0-provenance.sigstore.json" "$t/two/r-v1.0.0-provenance.sigstore.json"
+    "${keyless[@]}" release-verify "$t/two" >/dev/null; grep -q r-v1.0.0-provenance "$t/cosign.log" && die "another release's provenance was read"
+    # a bundle named from the working directory
+    cp "$t/bundle" "$t/repo/bundle"; cp -r "$t/act" "$t/relative"; rm "$t/relative/"*.sigstore.json
+    GITHUB_OUTPUT='' "${keyless[@]::6}" PROVENANCE=bundle "${keyless[@]:6}" release-sign "$t/relative" >/dev/null; rm "$t/repo/bundle"
     echo tool-linux-amd64 > "$t/bad"; refuses "bad signature" "${keyless[@]}" release-verify "$t/d"; rm "$t/bad"
     touch "$t/d/more"; refuses "not exactly a release's files" shared release-files "$t/d"; rm "$t/d/more"
     cp -r "$t/d" "$t/changed"; echo x >> "$t/changed/tool-linux-amd64"; refuses "FAILED" shared release-files "$t/changed"
@@ -494,7 +501,7 @@ test-release-files:
         "api --paginate repos/o/r/releases?per_page=100") cat "$db" ;;
         "api --paginate repos/o/r/releases/"*"/assets?per_page=100") id=${3#repos/o/r/releases/}; jq --argjson id "${id%%/*}" '.[] | select(.id == $id) | .assets' "$db" ;;
         "api -X DELETE repos/o/r/releases/"*) echo "$*" >> "$FAKE/calls"; edit --argjson id "${4##*/}" 'map(select(.id != $id))' ;;
-        "api -X PATCH repos/o/r/releases/"*" -F draft=false -f make_latest="*)
+        "api -X PATCH repos/o/r/releases/"*" -f tag_name=v"*" -F draft=false -f make_latest="*)
             echo "$*" >> "$FAKE/calls"; edit --argjson id "${4##*/}" 'map(if .id == $id then .draft = false else . end)' ;;
         "release create "*)
             echo "$*" >> "$FAKE/calls"

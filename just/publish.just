@@ -116,6 +116,8 @@ release-sign dir:
         [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "release-sign: GITHUB_REPOSITORY is not set" >&2; exit 1; }
         [[ -n "${WORKFLOW_REF:-}" ]] || { echo "release-sign: WORKFLOW_REF is not set" >&2; exit 1; }
         [[ -s "${PROVENANCE:-}" ]] || { echo "release-sign: PROVENANCE names no bundle" >&2; exit 1; }
+        # it is read from another directory, after signing
+        PROVENANCE=$(realpath -e -- "$PROVENANCE")
     fi
     # exactly what SHA256SUMS lists: a signature in the public log cannot be taken back
     GITHUB_OUTPUT= RELEASE_UNSIGNED=1 "${just[@]}" release-files "$dir"
@@ -175,12 +177,12 @@ release-verify dir:
             --certificate-github-workflow-ref "$GITHUB_REF" "$@" > "$work/log" 2>&1 \
             || { echo "release-verify: ${*: -1}: $(cat "$work/log")" >&2; return 1; }
     }
-    provenance=(*-provenance.sigstore.json)
+    provenance=${GITHUB_REPOSITORY#*/}-$tag-provenance.sigstore.json
     listed=$(names < SHA256SUMS)
     cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS
     while IFS= read -r f; do
         cosign verify-blob --bundle "$f.sigstore.json" "$f"
-        cosign verify-blob-attestation --type slsaprovenance1 --bundle "${provenance[0]}" "$f"
+        cosign verify-blob-attestation --type slsaprovenance1 --bundle "$provenance" "$f"
     done <<<"$listed"
     echo "release-verify: $tag: $(wc -l <<<"$listed") files, their sums & provenance are signed for $GITHUB_REPOSITORY by $WORKFLOW_REF"
 
@@ -199,9 +201,9 @@ release-files dir:
     want=$(names < SHA256SUMS; echo SHA256SUMS)
     if [[ "${RELEASE_UNSIGNED:-}" != 1 ]]; then
         want+=$'\n'$(sed 's/$/.sigstore.json/' <<<"$want")
-        # a test has no provenance
+        # one & no more, which a test has none of
         if [[ "${RELEASE_SIGN_TEST:-}" != 1 ]]; then
-            want+=$'\n'$(grep -E -- '-provenance\.sigstore\.json$' <<<"$names" || echo "a -provenance.sigstore.json")
+            want+=$'\n'$(grep -E -- '-provenance\.sigstore\.json$' <<<"$names" | sed -n 1p | grep . || echo "a -provenance.sigstore.json")
         fi
     fi
     diff <(LC_ALL=C sort <<<"$want") <(LC_ALL=C sort <<<"$names") >&2 || { echo "release-files: not exactly a release's files" >&2; exit 1; }
@@ -248,7 +250,8 @@ release-draft dir:
     "${just[@]}" release-notes "$tag" > "$notes"
     there=$(releases)
     if grep -q ' false$' <<<"$there"; then echo "::error::release-draft: $tag is published already" >&2; exit 1; fi
-    # by its id: by its tag, one published meanwhile could be the one deleted
+    # by its id: its tag could be another release's by now. The workflow runs once at a time for a tag,
+    # so no other run publishes this one meanwhile.
     while read -r id _; do
         [[ -z "$id" ]] || gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
     done <<<"$there"
@@ -272,7 +275,8 @@ release-promote:
     on_tag
     [[ -n "${SUMS:-}" ]] || { echo "release-promote: SUMS is not set" >&2; exit 1; }
     unmoved
-    there=$(releases)
+    # GitHub may not list a draft made a moment ago
+    for wait in 5 5 0; do there=$(releases); [[ -z "$there" ]] || break; sleep "$wait"; done
     [[ -n "$there" ]] || { echo "::error::release-promote: $tag has no draft" >&2; exit 1; }
     [[ $(wc -l <<<"$there") == 1 ]] || { echo "::error::release-promote: $tag has more than one release" >&2; exit 1; }
     read -r id draft <<<"$there"
@@ -285,5 +289,5 @@ release-promote:
     latest=false
     published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r '.[] | select(.draft or .prerelease | not) | .tag_name')
     [[ "$(printf '%s\n' "$published" "$tag" | finals | tail -1)" != "$tag" ]] || latest=true
-    gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest="$latest" >/dev/null
+    gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f tag_name="$tag" -F draft=false -f make_latest="$latest" >/dev/null
     echo "release-promote: $tag is published (latest: $latest)"
