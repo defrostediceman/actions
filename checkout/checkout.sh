@@ -2,6 +2,17 @@
 set -euo pipefail
 
 # Linux runners only.
+
+# Under act (just act), the code under test, which may not be on GitHub, is the clone just act made.
+if [[ "${ACT:-}" == true ]]; then
+    [[ -d "${ACT_SOURCE:-}/.git" ]] || { echo "::error::under act, run through just act, which sets ACT_SOURCE"; exit 1; }
+    # once per job: a later checkout step finds it there
+    if [[ ! -e "$GITHUB_WORKSPACE/.git" ]]; then
+        cp -a "$ACT_SOURCE/." "$GITHUB_WORKSPACE/"
+    fi
+    git -C "$GITHUB_WORKSPACE" log -1 --format='under act: %H with tracked edits'
+    exit 0
+fi
 [[ "$INPUT_FETCH_DEPTH" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::fetch-depth must be a number"; exit 1; }
 [[ "$INPUT_REF" != -* && "$INPUT_REF" != *:* ]] || { echo "::error::ref must be a commit or ref name"; exit 1; }
 

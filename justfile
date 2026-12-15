@@ -35,7 +35,7 @@ test-checkout persist:
 # Run in CI after ./setup-podman: rootless podman runs a container
 test-podman:
     podman run --rm --network=none {{ busybox }} true
-    grep -q cgroupfs ~/.config/containers/containers.conf
+    [[ "${ACT:-}" == true ]] || grep -q cgroupfs ~/.config/containers/containers.conf
     echo "podman ok"
 
 # Run in CI after ./lint: titles & ranges pass or fail as they should
