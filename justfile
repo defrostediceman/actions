@@ -269,7 +269,7 @@ test-release-tag:
     git -C "$t/repo" checkout -q main; git -C "$t/repo" merge -q --no-edit hotfix
     is "a lower release merged in" "$(shared release-next)" v1.4.0
     next v1.2.3 'fix: a' 'fix: b' >/dev/null
-    rm "$t/repo/.git/objects/$(git -C "$t/repo" rev-parse HEAD~1 | sed 's|^..|&/|')"
+    rm -f "$t/repo/.git/objects/$(git -C "$t/repo" rev-parse HEAD~1 | sed 's|^..|&/|')"
     if shared release-next >/dev/null 2>&1; then die "a broken history was read as nothing to release"; fi
     refuses "is not vMAJOR.MINOR.PATCH" env FLOOR=1.0 {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-next
     next v1.2.3 'fix: a' 'fix: b' >/dev/null
