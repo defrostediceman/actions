@@ -5,7 +5,7 @@ Each workflow uses these to start, then runs `just` recipes.
 
 | Action | What |
 |---|---|
-| `checkout` | Checks out the repository with git alone. Inputs: `ref`, `fetch-depth` (0 for all history, branches & tags), `persist-credentials`, `token` |
+| `checkout` | Checks out the repository with git alone. Inputs: `ref`, `fetch-depth` (0 for all history, branches & tags), `persist-credentials`, `token`. Under `just act`, copies the code under test instead |
 | `setup-just` | Installs a hash-checked `just`, uncached, on x86_64 or aarch64 |
 | `setup-podman` | On a GitHub-hosted Ubuntu runner only, readies its rootless podman: allows user namespaces, and writes `~/.config/containers/containers.conf` for cgroupfs and a file event log; under act, changes nothing |
 | `lint` | Lints conventional commits with the [shared config](commitlint.config.mjs): `title`, such as the pull request's for a repository that squash-merges, or else every commit after `from` (all zeros: from the start) up to `to` (default `HEAD`), which needs `fetch-depth: 0`; merges are skipped. A `from` that is no commit fails. Runs `setup-podman` first, so only where that runs |
@@ -16,12 +16,37 @@ environment variables, never written into the command line.
 
 ```yaml
 steps:
-  - uses: defrostediceman/actions/checkout@<sha>
-  - uses: defrostediceman/actions/setup-just@<sha>
+  - uses: defrostediceman/actions/checkout@main
+  - uses: defrostediceman/actions/setup-just@main
   - run: just ci
 ```
 
-Pin by commit SHA. `just ci` lints the scripts and workflows.
+Use `@main`: a change here reaches every repository at once, and `main` takes only reviewed, signed changes
+that pass CI. `just ci` lints the scripts and workflows.
+
+## Running CI locally with act
+
+`just act [JOB] [WORKFLOW] [EVENT]` runs a repository's workflow under [act](https://github.com/nektos/act),
+on this host, as CI would: by default every job of `.github/workflows/ci.yaml` for a pull request against
+`origin/main`; `list` names the jobs. It runs a clean clone with the tracked edits, with a pinned, hash-checked act,
+a throwaway `HOME` and no secrets, and fetches the shared actions from `main` as CI does; `ACTIONS=<path>` runs a
+local copy of this repository in their place. It needs Linux, podman and `origin/main` fetched.
+
+Under act a workflow runs on the host, so every shared action leaves the host as it is, and a step that needs
+GitHub alone, such as signing or attestation, is skipped with `if: ${{ !env.ACT }}`.
+
+A repository gets `just act` with this recipe:
+
+```just
+# CI under act, with the shared actions: just act [JOB] [WORKFLOW] [EVENT]
+act *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
+    [[ -d "$d/.git" ]] || git clone -q https://github.com/defrostediceman/actions "$d"
+    git -C "$d" fetch -q origin main && git -C "$d" checkout -q --detach FETCH_HEAD
+    exec just --justfile "$d/just/shared.just" --working-directory . act "$@"
+```
 
 ## RPM signing key
 

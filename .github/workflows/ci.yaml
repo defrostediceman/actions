@@ -21,17 +21,20 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
-      # A known-good commit fetches this change, whose own actions then run.
-      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167
+      # main fetches this change, whose own actions then run. Under act (just act), both copy the
+      # change, and the steps that test a real checkout or a runner without just are skipped.
+      - uses: defrostediceman/actions/checkout@main
       - uses: ./checkout
         with:
           fetch-depth: 0
           persist-credentials: ${{ matrix.persist }}
       # Before setup-just: an action installs just itself when the job has none.
-      - run: "! command -v just"
+      - if: ${{ !env.ACT }}
+        run: "! command -v just"
       - uses: ./setup-podman
       - uses: ./setup-just
-      - run: just test-checkout ${{ matrix.persist }}
+      - if: ${{ !env.ACT }}
+        run: just test-checkout ${{ matrix.persist }}
       - run: just test-podman
       - if: matrix.runner == 'ubuntu-24.04' && matrix.persist == 'false'
         run: just ci
@@ -41,7 +44,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167
+      - uses: defrostediceman/actions/checkout@main
       - uses: ./checkout
         with:
           fetch-depth: 0
