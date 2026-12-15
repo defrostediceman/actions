@@ -78,6 +78,14 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
         echo "act: warning: the x86_64 jobs run on this arm64 host, so they prove nothing about x86_64" >&2
     fi
     cd "$work/repo"
+    # act's artifact server listens on one port by default, so two runs on a host would collide:
+    # a port each, from below the range the kernel hands out
+    for _ in {1..50}; do
+        port=$((20000 + RANDOM % 12000))
+        (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break
+        port=
+    done
+    [[ -n "$port" ]] || { echo "act: found no free port for its artifact server" >&2; exit 1; }
     # the shared actions as they are in a local copy, not on GitHub: ACTIONS, or this clone when it
     # is the actions repository itself
     local=()
@@ -94,5 +102,5 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
         "$act" "$event" -W "$workflow" -e "$work/event.json" "${select[@]}" \
         -P ubuntu-24.04=-self-hosted -P ubuntu-24.04-arm=-self-hosted -P ubuntu-latest=-self-hosted \
         --concurrent-jobs 1 --strict --no-cache-server --container-daemon-socket - \
-        --artifact-server-path "$work/artifacts" --env ACT_SOURCE="$work/repo" "${local[@]}" \
+        --artifact-server-path "$work/artifacts" --artifact-server-port "$port" --env ACT_SOURCE="$work/repo" "${local[@]}" \
         --env-file /dev/null --var-file /dev/null --secret-file /dev/null </dev/null
