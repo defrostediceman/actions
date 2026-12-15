@@ -39,12 +39,12 @@ with `if: ${{ !env.ACT }}` each step of its own that would change the host, or t
 signing or attestation. A step's `sudo` runs as it would in CI, so gate any that should not touch this host. Podman's images stay in the
 real `XDG_DATA_HOME`, and every job runs on this host's architecture, whatever its label.
 
-A repository gets `just act` with this recipe:
+A repository gets `just act`, and `just commitlint`, which lints its commits since `origin/main` (or
+`TITLE="..."`) with the shared config as CI does, with these recipes:
 
 ```just
-# CI under act, with the shared actions: just act [JOB] [WORKFLOW] [EVENT]
-[positional-arguments]
-act *args:
+# The shared actions at main, cached
+_actions:
     #!/usr/bin/env bash
     set -euo pipefail
     d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
@@ -55,10 +55,26 @@ act *args:
     elif git -C "$d" fetch -q origin main; then
         git -C "$d" checkout -q --force --detach FETCH_HEAD && git -C "$d" clean -qfdx
     else
-        echo "act: offline, using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
+        echo "offline: using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
     fi
+    echo "$d"
+
+# CI under act, with the shared actions: just act [JOB] [WORKFLOW] [EVENT]
+[positional-arguments]
+act *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     # the shared actions at the same commit as the recipe
     ACTIONS=${ACTIONS:-$d} exec just --justfile "$d/just/shared.just" --working-directory . act "$@"
+
+# Lints the commits after FROM up to TO, or TITLE, as CI does
+[positional-arguments]
+commitlint from="origin/main" to="HEAD":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    FROM=$1 TO=$2 exec just --justfile "$d/just/shared.just" --working-directory . lint
 ```
 
 ## RPM signing key

@@ -42,7 +42,7 @@ test-podman:
 test-lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    lint() { just --justfile just/shared.just lint; }
+    lint() { just --justfile "{{ justfile_directory() }}/just/shared.just" --working-directory "$PWD" lint; }
     # with ! a failure would not stop the script
     rejects() { if lint >/dev/null 2>&1; then echo "test-lint: accepted $1" >&2; exit 1; fi; }
     TITLE="feat(lint): a conventional title & more" lint
@@ -58,6 +58,12 @@ test-lint:
     FROM=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef rejects "a FROM that is no commit"
     FROM=--all rejects "a FROM that is an option"
     FROM=0000000000000000000000000000000000000000 TO=HEAD lint
+    # a shallow clone cannot lint a range back to the first commit, but can lint its last commit
+    shallow=$(mktemp -d)
+    git clone -q --depth 2 "file://$PWD" "$shallow/repo"
+    ( cd "$shallow/repo" && FROM=$(git rev-parse HEAD~1) TO=HEAD lint >/dev/null )
+    ( cd "$shallow/repo" && FROM=0000000000000000000000000000000000000000 TO=HEAD rejects "a range cut off by a shallow clone" )
+    rm -rf "$shallow"
     echo "test-lint: ok"
 
 # A tiny RPM in DIR, for testing rpm-sign
