@@ -59,7 +59,11 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     # origin's branches as this repository last fetched them, not its local branches, which the clone
     # took for origin's
     git -C "$work/repo" for-each-ref --format='delete %(refname)' refs/remotes/origin | git -C "$work/repo" update-ref --no-deref --stdin
-    git -C "$work/repo" fetch -q "$PWD" '+refs/remotes/origin/*:refs/remotes/origin/*'
+    git -C "$work/repo" -c maintenance.auto=false fetch -q "$PWD" '+refs/remotes/origin/*:refs/remotes/origin/*'
+    # act copies files only, for actions/checkout: with every ref packed, as git does itself once
+    # there are many, .git/refs is an empty directory it leaves out, & git then finds no repository.
+    # One loose ref keeps it
+    git -C "$work/repo" update-ref refs/act/source HEAD
     git diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$head" \
         | git -C "$work/repo" apply --index --allow-empty --whitespace=nowarn
     if [[ "$event" == pull_request ]]; then
