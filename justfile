@@ -60,35 +60,44 @@ test-lint:
     FROM=0000000000000000000000000000000000000000 TO=HEAD lint
     echo "test-lint: ok"
 
-# Run in CI: rpm-sign signs a built RPM with a key made for the run, and refuses a key that is not
-# the published one's
+# A tiny RPM in DIR, for testing rpm-sign
+test-rpm-build dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{ dir }}"
+    podman run --rm --security-opt label=disable -v "$(realpath "{{ dir }}"):/out" {{ fedora_image }} bash -euo pipefail -c '
+        dnf -q install -y rpm-build >/dev/null
+        printf "%s\n" "Name: rpm-sign-test" "Version: 1" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
+            "%description" "test" "%files" > /tmp/t.spec
+        rpmbuild -bb --define "_rpmdir /tmp/rpms" /tmp/t.spec >/dev/null 2>&1
+        cp /tmp/rpms/noarch/*.rpm /out/'
+
+# Run in CI: rpm-sign signs a built RPM with a key made for the run, again with only the new key's
+# signature left, and refuses test signing on a release tag, a key that is not the published one's
+# & no key, each for that reason
 test-rpm-sign:
     #!/usr/bin/env bash
     set -euo pipefail
     dir=$(mktemp -d)
     trap 'rm -rf -- "$dir"' EXIT
-    mkdir "$dir/rpms" "$dir/other"
-    podman run --rm --security-opt label=disable -v "$dir:/out" {{ fedora_image }} bash -euo pipefail -c '
-        dnf -q install -y rpm-build sequoia-sq >/dev/null
-        printf "%s\n" "Name: rpm-sign-test" "Version: 1" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
-            "%description" "test" "%files" > /tmp/t.spec
-        rpmbuild -bb --define "_rpmdir /tmp/rpms" /tmp/t.spec >/dev/null 2>&1
-        cp /tmp/rpms/noarch/*.rpm /out/rpms/
+    just test-rpm-build "$dir/rpms"
+    just test-rpm-build "$dir/other"
+    mkdir "$dir/key"
+    podman run --rm --security-opt label=disable -v "$dir/key:/out" {{ fedora_image }} bash -euo pipefail -c '
+        dnf -q install -y sequoia-sq >/dev/null
         export HOME=$(mktemp -d)
         sq key generate --batch --own-key --without-password --profile rfc9580 --cipher-suite mldsa65-ed25519 \
             --can-sign --cannot-encrypt --cannot-authenticate --name other --expiration 1d \
-            --output /out/other/private --rev-cert "$HOME/rev" 2>/dev/null'
-    cp "$dir/rpms/"*.rpm "$dir/other/"
-    RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms"
-    # signed again: only the new key's signature is left
-    RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms"
-    if GITHUB_REF=refs/tags/v1.0.0 ACT= RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms" >/dev/null 2>&1; then
-        echo "test-rpm-sign: test-signed a release" >&2; exit 1
-    fi
-    if RPM_SIGNING_KEY=$(<"$dir/other/private") just --justfile just/shared.just rpm-sign "$dir/other" >/dev/null 2>&1; then
-        echo "test-rpm-sign: signed with a key that is not the published one" >&2; exit 1
-    fi
-    if RPM_SIGNING_KEY= just --justfile just/shared.just rpm-sign "$dir/other" >/dev/null 2>&1; then
-        echo "test-rpm-sign: signed with no key" >&2; exit 1
-    fi
+            --output /out/private --rev-cert "$HOME/rev" 2>/dev/null'
+    sign() { just --justfile just/shared.just rpm-sign "$@"; }
+    RPM_SIGN_TEST=1 sign "$dir/rpms"
+    RPM_SIGN_TEST=1 sign "$dir/rpms"
+    refuses() {
+        local why=$1 out; shift
+        if out=$("$@" 2>&1); then echo "test-rpm-sign: accepted $why" >&2; exit 1; fi
+        grep -q "$why" <<<"$out" || { echo "test-rpm-sign: refused, but not for $why: $out" >&2; exit 1; }
+    }
+    refuses "test signing refused" env GITHUB_REF=refs/tags/v1.0.0 ACT= RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms"
+    refuses "is not the key of" env RPM_SIGNING_KEY="$(<"$dir/key/private")" just --justfile just/shared.just rpm-sign "$dir/other"
+    refuses "RPM_SIGNING_KEY is not set" env RPM_SIGNING_KEY= just --justfile just/shared.just rpm-sign "$dir/other"
     echo "test-rpm-sign: ok"
