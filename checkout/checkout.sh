@@ -17,6 +17,8 @@ fi
 [[ "$INPUT_REF" != -* && "$INPUT_REF" != *:* ]] || { echo "::error::ref must be a commit or ref name"; exit 1; }
 
 basic=$(printf 'x-access-token:%s' "$INPUT_TOKEN" | base64 | tr -d '\n')
+# Only GitHub takes this line out of the output: anywhere else it would print the token.
+[[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "checkout runs in GitHub Actions only" >&2; exit 1; }
 echo "::add-mask::$basic"
 key="http.$GITHUB_SERVER_URL/.extraheader"
 
