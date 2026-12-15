@@ -4,7 +4,8 @@ act_version := "v0.2.99"
 # or a job id) of WORKFLOW for EVENT (pull_request against origin/main, or push). It runs a clean
 # clone with the tracked edits, so what is committed & changed is tested and untracked files are
 # not, with a throwaway HOME and no secrets. Cross-job artifacts stay in the run's directory.
-# ACTIONS=<path> runs a local copy of defrostediceman/actions in place of its main.
+# ACTIONS=<path> runs a local copy of defrostediceman/actions in place of its main. The steps run as
+# you, on this host: run only branches you trust.
 [group('act')]
 [positional-arguments]
 act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
@@ -20,8 +21,13 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     [[ "$event" =~ ^(pull_request|push)$ ]] || { echo "act: event is pull_request or push" >&2; exit 2; }
     [[ "$(uname -s)" == Linux ]] || { echo "act: needs a Linux host" >&2; exit 2; }
     command -v podman >/dev/null || { echo "act: needs podman" >&2; exit 2; }
-    [[ -f "$workflow" && "$workflow" != /* && "$workflow" != *..* ]] \
-        || { echo "act: no workflow $workflow in this repository" >&2; exit 2; }
+    [[ "$workflow" != /* && "$workflow" != *..* ]] && git ls-files --error-unmatch -- "$workflow" >/dev/null 2>&1 \
+        || { echo "act: no tracked workflow $workflow in this repository" >&2; exit 2; }
+    actions=
+    if [[ -n "${ACTIONS:-}" ]]; then
+        actions=$(realpath -e -- "$ACTIONS") && [[ -f "$actions/just/act.just" ]] \
+            || { echo "act: ACTIONS=$ACTIONS is no copy of defrostediceman/actions" >&2; exit 2; }
+    fi
     head=$(git rev-parse --verify HEAD)
     base=$(git rev-parse --verify -q 'origin/main^{commit}') || { echo "act: fetch origin/main first" >&2; exit 2; }
 
@@ -34,7 +40,8 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     cache=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions
     act=$cache/act-{{ act_version }}-$arch
     work=$(mktemp -d "${TMPDIR:-/tmp}/act.XXXXXXXX")
-    trap 'rm -rf -- "$work"' EXIT
+    # a container may leave files owned by another of your subordinate ids
+    trap 'rm -rf -- "$work" 2>/dev/null || podman unshare rm -rf -- "$work"' EXIT
     if [[ ! -x "$act" ]]; then
         echo "act: fetching nektos/act {{ act_version }} for $arch"
         curl -fsSL --retry 3 -o "$work/act.tgz" \
@@ -49,6 +56,10 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     # act takes the repository's name from origin
     origin=$(git remote get-url origin 2>/dev/null) || { echo "act: needs an origin remote, as on GitHub" >&2; exit 2; }
     git -C "$work/repo" remote set-url origin "$origin"
+    # origin's branches as this repository last fetched them, not its local branches, which the clone
+    # took for origin's
+    git -C "$work/repo" for-each-ref --format='delete %(refname)' refs/remotes/origin | git -C "$work/repo" update-ref --no-deref --stdin
+    git -C "$work/repo" fetch -q "$PWD" '+refs/remotes/origin/*:refs/remotes/origin/*'
     git diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$head" \
         | git -C "$work/repo" apply --index --allow-empty --whitespace=nowarn
     if [[ "$event" == pull_request ]]; then
@@ -61,17 +72,17 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
         "$job" "$workflow" "$event" "$head" "$base"
     mkdir "$work/home" "$work/artifacts"
     # every job runs on this host's architecture, whatever its label says
-    if grep -Eq 'ubuntu-[0-9.]+-arm' "$workflow" && [[ "$arch" != arm64 ]]; then
+    if grep -Eq -- 'ubuntu-[0-9.]+-arm' "$workflow" && [[ "$arch" != arm64 ]]; then
         echo "act: warning: the arm jobs run on this x86_64 host, so they prove nothing about arm" >&2
-    elif grep -Eq 'ubuntu-(latest|[0-9.]+)([^-]|$)' "$workflow" && [[ "$arch" == arm64 ]]; then
+    elif grep -Eq -- 'ubuntu-(latest|[0-9.]+)([^-]|$)' "$workflow" && [[ "$arch" == arm64 ]]; then
         echo "act: warning: the x86_64 jobs run on this arm64 host, so they prove nothing about x86_64" >&2
     fi
     cd "$work/repo"
     # the shared actions as they are in a local copy, not on GitHub: ACTIONS, or this clone when it
     # is the actions repository itself
     local=()
-    if [[ -n "${ACTIONS:-}" ]]; then
-        local=(--local-repository "defrostediceman/actions@main=$(realpath "$ACTIONS")")
+    if [[ -n "$actions" ]]; then
+        local=(--local-repository "defrostediceman/actions@main=$actions")
     elif [[ "$(git remote get-url origin 2>/dev/null)" =~ github\.com[:/]defrostediceman/actions(\.git)?$ ]]; then
         local=(--local-repository "defrostediceman/actions@main=$work/repo")
     fi
@@ -82,6 +93,6 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
         XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
         "$act" "$event" -W "$workflow" -e "$work/event.json" "${select[@]}" \
         -P ubuntu-24.04=-self-hosted -P ubuntu-24.04-arm=-self-hosted -P ubuntu-latest=-self-hosted \
-        --concurrent-jobs 1 --strict --no-cache-server --container-daemon-socket - --action-offline-mode \
+        --concurrent-jobs 1 --strict --no-cache-server --container-daemon-socket - \
         --artifact-server-path "$work/artifacts" --env ACT_SOURCE="$work/repo" "${local[@]}" \
         --env-file /dev/null --var-file /dev/null --secret-file /dev/null </dev/null

@@ -21,8 +21,8 @@ steps:
   - run: just ci
 ```
 
-Use `@main`: a change here reaches every repository at once, and `main` takes only reviewed, signed changes
-that pass CI. `just ci` lints the scripts and workflows.
+Use `@main`: a change here reaches every repository at once, and `main` takes changes only through pull
+requests that pass CI. `just ci` lints the scripts and workflows.
 
 ## Running CI locally with act
 
@@ -30,7 +30,8 @@ that pass CI. `just ci` lints the scripts and workflows.
 on this host, as CI would: by default every job of `.github/workflows/ci.yaml` for a pull request against
 `origin/main`; `list` names the jobs. It runs a clean clone with the tracked edits, with a pinned, hash-checked act,
 a throwaway `HOME` and no secrets, and fetches the shared actions from `main` as CI does; `ACTIONS=<path>` runs a
-local copy of this repository in their place. It needs Linux, podman and `origin/main` fetched.
+local copy of this repository in their place. It needs Linux, podman and `origin/main` fetched. The steps run
+as you, on this host, with your files and session: run only branches you trust.
 
 Under act a workflow runs on the host, so every shared action leaves the host as it is, and a repository gates
 with `if: ${{ !env.ACT }}` each step of its own that would change the host, or that needs GitHub alone, such as
@@ -51,12 +52,12 @@ act *args:
         git clone -q https://github.com/defrostediceman/actions "$d.new"
         rm -rf "$d" && mv "$d.new" "$d"
     elif git -C "$d" fetch -q origin main; then
-        git -C "$d" checkout -q --detach FETCH_HEAD
+        git -C "$d" checkout -q --force --detach FETCH_HEAD && git -C "$d" clean -qfdx
     else
         echo "act: offline, using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
     fi
     # the shared actions at the same commit as the recipe
-    ACTIONS=$d exec just --justfile "$d/just/shared.just" --working-directory . act "$@"
+    ACTIONS=${ACTIONS:-$d} exec just --justfile "$d/just/shared.just" --working-directory . act "$@"
 ```
 
 ## RPM signing key

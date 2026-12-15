@@ -24,6 +24,12 @@ jobs:
       # main fetches this change, whose own actions then run. Under act (just act), both copy the
       # change, and the steps that test a real checkout or a runner without just are skipped.
       - uses: defrostediceman/actions/checkout@main
+      # main's checkout, with its defaults, as every caller uses it: this change's must work too, or
+      # every pull request after it fails here
+      - if: ${{ !env.ACT }}
+        uses: ./checkout
+      - if: ${{ !env.ACT }}
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && test "$(git rev-parse --is-shallow-repository)" = true
       - uses: ./checkout
         with:
           fetch-depth: 0
