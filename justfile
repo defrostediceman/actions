@@ -220,3 +220,158 @@ test-sysext-merge image:
     systemd-sysext status
     [[ $(/usr/bin/sysext-test-hello) == sysext-test-ok ]]
     echo "test-sysext-merge: ok"
+
+# Run in CI: the next version from the commits, a tag made & its workflow started once, and a tag
+# verified, against a stand-in for gh
+test-release-tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' EXIT
+    export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+    unset FLOOR WORKFLOW ACT GITHUB_OUTPUT
+    shared() { {{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$t/repo" "$@"; }
+    die() { echo "test-release-tag: $1" >&2; exit 1; }
+    is() { [[ "$2" == "$3" ]] || die "$1: '$2', not '$3'"; }
+    commit() { git -C "$t/repo" commit -q --allow-empty -m "$1"; }
+    refuses() {
+        local why=$1 out; shift
+        if out=$("$@" 2>&1); then die "accepted: $why"; fi
+        grep -qF -- "$why" <<<"$out" || die "refused, but not for '$why': $out"
+    }
+    # the version after a release at $1 & the messages after it
+    next() {
+        local from=$1; shift
+        rm -rf "$t/repo"; git init -q -b main "$t/repo"
+        mkdir -p "$t/repo/.github/workflows"; touch "$t/repo/.github/workflows/release.yaml"
+        git -C "$t/repo" add .github; commit "feat: start"
+        [[ -z "$from" ]] || git -C "$t/repo" tag -a -m "$from" "$from"
+        for m in "$@"; do commit "$m"; done
+        shared release-next
+    }
+    is "a fix" "$(next v1.2.3 'fix: a' 'docs: b')" v1.2.4
+    is "a feature" "$(next v1.2.3 'feat(x): a' 'fix: b')" v1.3.0
+    is "a breaking change" "$(next v1.2.3 'fix!: a' 'feat: b')" v2.0.0
+    is "a breaking footer" "$(next v1.2.3 $'fix: a\n\nBREAKING CHANGE: b')" v2.0.0
+    is "a breaking change before 1.0" "$(next v0.2.3 'feat!: a')" v0.3.0
+    is "a breaking footer, hyphened" "$(next v1.2.3 $'fix: a\n\nBREAKING-CHANGE: b')" v2.0.0
+    is "a performance change" "$(next v1.2.3 'perf: a')" v1.2.4
+    is "a revert" "$(next v1.2.3 'revert: a')" v1.2.4
+    is "a revert button" "$(next v1.2.3 'Revert "feat: a"')" v1.2.4
+    is "nothing to release" "$(next v1.2.3 'ci: a' 'chore: b' 'not conventional')" ""
+    is "no commits" "$(next v1.2.3)" ""
+    is "a prerelease is not counted from" "$(next v1.2.3 'feat: a'; git -C "$t/repo" tag -a -m x v1.3.0-rc.1; commit 'fix: b'; shared release-next)" $'v1.3.0\nv1.3.0'
+    refuses "for a first release, give a floor" next ""
+    is "a first release" "$(FLOOR=v0.0.0 next "")" v0.1.0
+    is "a floor above the last release" "$(FLOOR=v2.0.0 next v1.2.3 'fix: a')" v2.0.1
+    is "a floor below it" "$(FLOOR=v1.0.0 next v1.2.3 'fix: a')" v1.2.4
+    is "a floor below it, by version" "$(FLOOR=v1.9.0 next v1.10.0 'fix: a')" v1.10.1
+    next v1.3.0 'feat: a' >/dev/null
+    git -C "$t/repo" checkout -q -b hotfix HEAD~1; commit 'fix: b'; git -C "$t/repo" tag -a -m v1.2.4 v1.2.4
+    git -C "$t/repo" checkout -q main; git -C "$t/repo" merge -q --no-edit hotfix
+    is "a lower release merged in" "$(shared release-next)" v1.4.0
+    next v1.2.3 'fix: a' 'fix: b' >/dev/null
+    rm -f "$t/repo/.git/objects/$(git -C "$t/repo" rev-parse HEAD~1 | sed 's|^..|&/|')"
+    if shared release-next >/dev/null 2>&1; then die "a broken history was read as nothing to release"; fi
+    refuses "is not vMAJOR.MINOR.PATCH" env FLOOR=1.0 {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-next
+    next v1.2.3 'fix: a' 'fix: b' >/dev/null
+    git clone -q --depth 1 "file://$t/repo" "$t/shallow"
+    refuses "the history is cut off" {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/shallow" release-next
+    for tag in v1.2.3 v1.2.3-rc.1 v0.0.0-x-y.0; do shared release-check-tag "$tag"; done
+    for tag in 1.2.3 v1.2 v01.2.3 v1.2.3-01 v1.2.3- 'v1.2.3+b' 'v1.2.3;id'; do refuses "is not vMAJOR.MINOR.PATCH" shared release-check-tag "$tag"; done
+
+    # gh, as far as these recipes use it: it keeps what it is asked, & makes the tag in the repository
+    mkdir "$t/bin"
+    cat > "$t/bin/gh" <<'SH'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    printf '%s\n' "$*" >> "$FAKE/calls"
+    arg() { local a; for a in "$@"; do [[ "$a" != "$key="* ]] || printf %s "${a#"$key="}"; done; }
+    case "$1 $2" in
+        *) [[ ! -e "$FAKE/down" ]] || { echo "HTTP 502" >&2; exit 1; } ;;&
+        "api repos/o/r/git/tags")
+            key=tag; tag=$(arg "$@"); key=object; commit=$(arg "$@")
+            printf 'object %s\ntype commit\ntag %s\ntagger t <t@example.invalid> 0 +0000\n\n%s\n' "$commit" "$tag" "$tag" \
+                | git -C "$FAKE/repo" mktag ;;
+        "api repos/o/r/git/refs")
+            key=ref; ref=$(arg "$@"); key=sha; git -C "$FAKE/repo" update-ref "$ref" "$(arg "$@")" "" ;;
+        "api repos/o/r/git/ref/tags/"*)
+            o=$(git -C "$FAKE/repo" rev-parse "refs/tags/${2##*/}")
+            [[ "$(git -C "$FAKE/repo" cat-file -t "$o")" != tag ]] || echo "$o" ;;
+        "api repos/o/r/git/tags/"*)
+            git -C "$FAKE/repo" cat-file tag "${2##*/}" \
+                | jq -Rn '[inputs | split(" ")] | {tag: .[2][1], object: {type: .[1][1], sha: .[0][1]}}' ;;
+        "release view") grep -qxF "$3" "$FAKE/released" || { echo "release not found" >&2; exit 1; } ;;
+        # runs: of v1.3.0, whatever was set; of any other branch, one in progress
+        "run list")
+            [[ "$*" == *"--workflow release.yaml --branch v1.3.0 --json status --jq "* ]] || { echo 9; exit; }
+            jq "${@: -1}" "$FAKE/runs" ;;
+        "workflow run") ;;
+        *) echo "gh: unexpected: $*" >&2; exit 1 ;;
+    esac
+    SH
+    chmod +x "$t/bin/gh"
+    export PATH="$t/bin:$PATH" FAKE=$t GITHUB_REPOSITORY=o/r GITHUB_OUTPUT=$t/output
+    echo '[{"status":"completed"}]' > "$t/runs"; echo v1.2.3 > "$t/released"
+    started() { grep -c '^workflow run' "$t/calls" || true; }
+    tag() {
+        : > "$t/calls"; : > "$t/output"
+        git -C "$t/repo" update-ref refs/remotes/origin/main main
+        GITHUB_REF=refs/heads/main GITHUB_SHA=$(git -C "$t/repo" rev-parse HEAD) WORKFLOW=${1-release.yaml} shared release-tag
+    }
+    next v1.2.3 'feat: a' >/dev/null
+    tag; is "a new tag" "$(< "$t/output")" tag=v1.3.0
+    is "its type" "$(git -C "$t/repo" cat-file -t v1.3.0)" tag
+    is "its commit" "$(git -C "$t/repo" rev-parse 'v1.3.0^{commit}')" "$(git -C "$t/repo" rev-parse HEAD)"
+    grep -qx 'workflow run release.yaml --repo o/r --ref v1.3.0' "$t/calls" || die "the release was not started"
+    tag; is "run again, with no release: started" "$(started)" 1
+    echo '[{"status":"completed"},{"status":"queued"}]' > "$t/runs"; tag; is "run again, while it is released: started" "$(started)" 0
+    echo '[]' > "$t/runs"; echo v1.3.0 > "$t/released"; tag; is "run again, released: started" "$(started)" 0
+    : > "$t/released"; touch "$t/down"; refuses "looking for the release of v1.3.0: HTTP 502" tag
+    is "run again, GitHub failing: started" "$(started)" 0
+    rm "$t/down"
+    for other in v2 v1.2.9 v1.4.0-rc.1; do git -C "$t/repo" tag -a -m x "$other"; done
+    tag; is "several tags here: the highest final release" "$(< "$t/output")" tag=v1.3.0
+    git -C "$t/repo" tag -d v2 v1.2.9 v1.4.0-rc.1 >/dev/null
+    tag ""; is "a tag here, only tagging" "$(< "$t/output") $(< "$t/calls")" "tag=v1.3.0 "
+    commit 'docs: b'; tag; is "nothing to release: output" "$(< "$t/output")" ""
+    is "nothing to release: calls" "$(< "$t/calls")" ""
+    commit 'fix: b'; commit 'fix: c'; tag ""; is "only tagged" "$(< "$t/output")" tag=v1.3.1
+    is "only tagged: started" "$(started)" 0
+    git -C "$t/repo" checkout -q --detach HEAD~1; tag; is "an older push run again: calls" "$(< "$t/calls")" ""
+    is "an older push run again: output" "$(< "$t/output")" ""
+    git -C "$t/repo" checkout -q main
+    commit 'fix: d'
+    # a higher release on a branch that is not main's counts for nothing
+    git -C "$t/repo" checkout -q -b other; commit 'feat: e'; git -C "$t/repo" tag -a -m v5.0.0 v5.0.0
+    git -C "$t/repo" checkout -q main; tag ""; is "a release on another branch" "$(< "$t/output")" tag=v1.3.2
+    git -C "$t/repo" tag -d v5.0.0 v1.3.2 >/dev/null
+    refuses "only main is released" env GITHUB_REF=refs/heads/x GITHUB_SHA=x {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
+    refuses "is checked out, not the" env GITHUB_REF=refs/heads/main GITHUB_SHA=x {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
+    refuses "there is no .github/workflows/release.yml here" env GITHUB_REF=refs/heads/main WORKFLOW=release.yml {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
+    refuses "is no workflow file's name" env WORKFLOW=--repo=x {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
+    : > "$t/calls"; ACT=true shared release-tag | grep -qx 'release-tag: under act: would release v1.3.2' || die "under act"
+    is "under act: calls" "$(< "$t/calls")" ""
+
+    git -C "$t/repo" update-ref refs/remotes/origin/main main
+    verify() { GITHUB_REF=refs/$1 GITHUB_SHA=$(git -C "$t/repo" rev-parse "${2:-$1}^{commit}") shared verify-tag; }
+    : > "$t/output"; verify tags/v1.3.0
+    is "a verified tag" "$(< "$t/output")" "tag=v1.3.0"$'\n'"commit=$(git -C "$t/repo" rev-parse 'v1.3.0^{commit}')"
+    refuses "not on a tag" verify heads/main
+    refuses "does not name" verify tags/v1.3.0 heads/main
+    touch "$t/down"; refuses "HTTP 502" verify tags/v1.3.0; rm "$t/down"
+    git -C "$t/repo" update-ref refs/tags/v1.5.0 "$(git -C "$t/repo" rev-parse refs/tags/v1.3.0)"
+    refuses "does not name" verify tags/v1.5.0
+    git -C "$t/repo" tag -a -m v1.6.0 v1.6.0 'HEAD^{tree}'
+    refuses "does not name" env GITHUB_REF=refs/tags/v1.6.0 GITHUB_SHA="$(git -C "$t/repo" rev-parse 'HEAD^{tree}')" \
+        {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" verify-tag
+    git -C "$t/repo" tag v1.4.0; refuses "is not an annotated tag" verify tags/v1.4.0
+    git -C "$t/repo" tag -a -m x vnext; refuses "is not vMAJOR.MINOR.PATCH" verify tags/vnext
+    git -C "$t/repo" checkout -q -b side; commit 'feat: e'; git -C "$t/repo" tag -a -m v2.0.0 v2.0.0
+    refuses "is not on main" verify tags/v2.0.0
+    # a tag named as the branch is found before it
+    git -C "$t/repo" tag -a -m x origin/main
+    refuses "is not on main" verify tags/v2.0.0
+    git -C "$t/repo" tag -d origin/main >/dev/null
+    git -C "$t/repo" update-ref -d refs/remotes/origin/main; refuses "fetch-depth 0" verify tags/v1.3.0
+    echo "test-release-tag: ok"

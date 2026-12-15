@@ -1,0 +1,23 @@
+name: Release tag
+description: Tag main with the next version its conventional commits call for, and start the release workflow on it.
+inputs:
+  workflow:
+    description: The file name of the workflow to start on the tag; empty to only tag
+    default: release.yaml
+  floor:
+    description: The version to count from when there is no release tag, or only older ones, such as v0.0.0 for a first release
+    default: ""
+outputs:
+  tag:
+    description: The commit's release tag, made now or before; empty when nothing is released
+    value: ${{ steps.tag.outputs.tag }}
+runs:
+  using: composite
+  steps:
+    - id: tag
+      shell: bash
+      env:
+        WORKFLOW: ${{ inputs.workflow }}
+        FLOOR: ${{ inputs.floor }}
+        GH_TOKEN: ${{ github.token }}
+      run: '"$GITHUB_ACTION_PATH/../run.sh" release-tag'
