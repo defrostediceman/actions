@@ -48,7 +48,7 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: ./checkout
@@ -62,3 +62,10 @@ jobs:
       - uses: ./setup-podman
       - uses: ./setup-just
       - run: just test-lint
+      - run: just test-rpm-sign
+      # the action itself, as a caller's dry run uses it
+      - run: just test-rpm-build "$RUNNER_TEMP/rpms"
+      - uses: ./rpm-sign
+        with:
+          dir: ${{ runner.temp }}/rpms
+          test: true
