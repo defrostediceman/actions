@@ -23,6 +23,17 @@ steps:
 
 Pin by commit SHA. `just ci` lints the scripts and workflows.
 
+## RPM signing key
+
+[RPM-GPG-KEY-defrostediceman](RPM-GPG-KEY-defrostediceman) is the public half of the key that signs the RPMs of
+defrostediceman's repositories: an OpenPGP v6 key, ML-DSA-65 with Ed25519, which needs rpm 6 (Fedora 45 or later)
+or rpm with rpm-sequoia. Fingerprint `E3319381AA1F348D60172DD3B390925606D84E2CD2B8793B439F6918EF6EBB26`, expires
+2028-12-14.
+
+```bash
+sudo rpm --import https://raw.githubusercontent.com/defrostediceman/actions/main/RPM-GPG-KEY-defrostediceman
+```
+
 ## Licence
 
 Apache-2.0, see [LICENSE](LICENSE).
