@@ -7,10 +7,11 @@ Each workflow uses these to start, then runs `just` recipes.
 |---|---|
 | `checkout` | Checks out the repository with git alone. Inputs: `ref`, `fetch-depth` (0 for all history, branches & tags), `persist-credentials`, `token` |
 | `setup-just` | Installs a hash-checked `just`, uncached, on x86_64 or aarch64 |
-| `setup-podman` | Readies rootless podman on a GitHub Ubuntu runner: allows user namespaces, uses cgroupfs and a file event log |
+| `setup-podman` | Readies rootless podman, which the runner must have, as GitHub's Ubuntu runners do: allows user namespaces, and writes `~/.config/containers/containers.conf` for cgroupfs and a file event log |
 
-The actions other than `checkout` and `setup-just` run recipes of this repository's [justfile](justfile) in the
-caller's workspace, and install `just` themselves if the job has none.
+The actions other than `checkout` and `setup-just` run recipes of [just/shared.just](just/shared.just) in the
+caller's workspace, and install `just` themselves if the job has none. An action's inputs reach its recipe as
+environment variables, never written into the command line.
 
 ```yaml
 steps:

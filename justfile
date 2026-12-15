@@ -1,9 +1,10 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+busybox := "docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 shellcheck := "docker.io/koalaman/shellcheck:v0.11.0@sha256:b9389b73c8f26f710a7171cb7d8848a34a9c1e07a7865e727c9ec4ce99f9a83f"
 actionlint := "docker.io/rhysd/actionlint:1.7.8@sha256:2e7e9ce013f9594aa06aaa5194070a6398bd07bd95f78d6ea3cb9bcee36ce90c"
 
-import 'just/runner.just'
+import 'just/shared.just'
 
 [private]
 default:
@@ -13,6 +14,7 @@ ci: shellcheck actionlint
 
 shellcheck:
     podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ shellcheck }} $(git ls-files '*.sh')
+
 actionlint:
     podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ actionlint }}
 
@@ -32,6 +34,6 @@ test-checkout persist:
 
 # Run in CI after ./setup-podman: rootless podman runs a container
 test-podman:
-    podman run --rm --network=none {{ shellcheck }} --version >/dev/null
+    podman run --rm --network=none {{ busybox }} true
     grep -q cgroupfs ~/.config/containers/containers.conf
     echo "podman ok"
