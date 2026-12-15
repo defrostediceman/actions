@@ -97,9 +97,10 @@ release-tag:
     if [[ -n "$tag" ]]; then
         output "$tag"
         [[ -n "$workflow" ]] || { echo "release-tag: this commit is $tag"; exit 0; }
-        if found=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1); then echo "release-tag: $tag is released"; exit 0; fi
-        # any other failure says nothing of whether it is released
-        [[ "$found" == *"release not found"* ]] || { echo "release-tag: looking for the release of $tag: $found" >&2; exit 1; }
+        found=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>&1) || true
+        [[ "$found" != false ]] || { echo "release-tag: $tag is released"; exit 0; }
+        # a draft is of a run that did not finish; any other failure says nothing of whether it is released
+        [[ "$found" == true || "$found" == *"release not found"* ]] || { echo "release-tag: looking for the release of $tag: $found" >&2; exit 1; }
         running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --branch "$tag" --json status \
             --jq '[.[] | select(.status != "completed")] | length')
         if (( running > 0 )); then echo "release-tag: $tag is being released"; exit 0; fi

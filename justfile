@@ -302,7 +302,9 @@ test-release-tag:
         "api repos/o/r/git/tags/"*)
             git -C "$FAKE/repo" cat-file tag "${2##*/}" \
                 | jq -Rn '[inputs | split(" ")] | {tag: .[2][1], object: {type: .[1][1], sha: .[0][1]}}' ;;
-        "release view") grep -qxF "$3" "$FAKE/released" || { echo "release not found" >&2; exit 1; } ;;
+        "release view")
+            if grep -qxF "$3" "$FAKE/released"; then echo false; elif grep -qsxF "$3" "$FAKE/drafts"; then echo true
+            else echo "release not found" >&2; exit 1; fi ;;
         # runs: of v1.3.0, whatever was set; of any other branch, one in progress
         "run list")
             [[ "$*" == *"--workflow release.yaml --branch v1.3.0 --json status --jq "* ]] || { echo 9; exit; }
@@ -328,7 +330,8 @@ test-release-tag:
     tag; is "run again, with no release: started" "$(started)" 1
     echo '[{"status":"completed"},{"status":"queued"}]' > "$t/runs"; tag; is "run again, while it is released: started" "$(started)" 0
     echo '[]' > "$t/runs"; echo v1.3.0 > "$t/released"; tag; is "run again, released: started" "$(started)" 0
-    : > "$t/released"; touch "$t/down"; refuses "looking for the release of v1.3.0: HTTP 502" tag
+    : > "$t/released"; echo v1.3.0 > "$t/drafts"; tag; is "run again, a draft left: started" "$(started)" 1
+    rm "$t/drafts"; touch "$t/down"; refuses "looking for the release of v1.3.0: HTTP 502" tag
     is "run again, GitHub failing: started" "$(started)" 0
     rm "$t/down"
     for other in v2 v1.2.9 v1.4.0-rc.1; do git -C "$t/repo" tag -a -m x "$other"; done
@@ -376,3 +379,110 @@ test-release-tag:
     git -C "$t/repo" tag -d origin/main >/dev/null
     git -C "$t/repo" update-ref -d refs/remotes/origin/main; refuses "fetch-depth 0" verify tags/v1.3.0
     echo "test-release-tag: ok"
+
+# Run in CI: a release's files are handed on, summed, signed with a key made for the run, drafted &
+# published against a stand-in for gh, and what is not a release's is refused
+test-release-files:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' EXIT
+    export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+    unset ACT GITHUB_REF GITHUB_REF_NAME PROVENANCE SUMS WORKFLOW_REF RELEASE_SIGN_TEST RELEASE_UNSIGNED
+    export GITHUB_REPOSITORY=o/r GITHUB_OUTPUT=$t/output
+    just=({{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$t/repo")
+    shared() { "${just[@]}" "$@"; }
+    die() { echo "test-release-files: $1" >&2; exit 1; }
+    is() { [[ "$2" == "$3" ]] || die "$1: '$2', not '$3'"; }
+    refuses() {
+        local why=$1 out; shift
+        if out=$("$@" 2>&1); then die "accepted: $why"; fi
+        grep -qF -- "$why" <<<"$out" || die "refused, but not for '$why': $out"
+    }
+    git init -q -b main "$t/repo"
+    commit() { git -C "$t/repo" commit -q --allow-empty -m "$1"; }
+    tag() { git -C "$t/repo" tag -a -m "$1" "$1"; }
+
+    # handed from the build to the signing job
+    fresh() { rm -rf "$t/d"; mkdir "$t/d"; echo one > "$t/d/tool-linux-amd64"; echo two > "$t/d/tool-1.0~rc.1-1.x86_64.rpm"; }
+    fresh; : > "$t/output"; shared release-hash "$t/d" >/dev/null
+    sums=$(sed '1d;$d' "$t/output"); is "sums" "$(wc -l <<<"$sums")" 2
+    SUMS=$sums shared release-recheck "$t/d"
+    echo x >> "$t/d/tool-linux-amd64"; refuses "changed since the build" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    fresh; touch "$t/d/more"; refuses "does not hold the files that were built" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    fresh; rm "$t/d/tool-linux-amd64"; refuses "does not hold the files that were built" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    refuses "SUMS is not set" env SUMS= "${just[@]}" release-recheck "$t/d"
+    fresh; ln -s /etc/passwd "$t/d/link"; refuses "no plain file" shared release-hash "$t/d"
+    fresh; mkdir "$t/d/sub"; refuses "no plain file" shared release-hash "$t/d"
+    for name in "a b" "-rf" $'a\nb' '$(id)' .hidden; do fresh; touch -- "$t/d/$name"; refuses "no plain file" shared release-hash "$t/d"; done
+    for name in SHA256SUMS x.sigstore.json; do fresh; touch "$t/d/$name"; refuses "signing writes these" shared release-hash "$t/d"; done
+    rm -rf "$t/d"; mkdir "$t/d"; refuses "is empty" shared release-hash "$t/d"
+
+    # signed
+    test=(env RELEASE_SIGN_TEST=1 "${just[@]}")
+    fresh; refuses "no SHA256SUMS" "${test[@]}" release-sign "$t/d"
+    shared release-sums "$t/d" >/dev/null; refuses "there already" shared release-sums "$t/d"
+    refuses "test signing refused" env GITHUB_REF=refs/tags/v1.0.0 "${test[@]}" release-sign "$t/d"
+    refuses "not on a tag" env GITHUB_REF=refs/heads/main "${just[@]}" release-sign "$t/d"
+    refuses "WORKFLOW_REF is not set" env GITHUB_REF=refs/tags/v1.0.0 "${just[@]}" release-sign "$t/d"
+    refuses "PROVENANCE names no bundle" env GITHUB_REF=refs/tags/v1.0.0 WORKFLOW_REF=x "${just[@]}" release-sign "$t/d"
+    refuses "not exactly a release's files" shared release-files "$t/d"
+    RELEASE_UNSIGNED=1 shared release-files "$t/d"
+    "${test[@]}" release-sign "$t/d"
+    is "signatures" "$(cd "$t/d" && echo *.sigstore.json)" "SHA256SUMS.sigstore.json tool-1.0~rc.1-1.x86_64.rpm.sigstore.json tool-linux-amd64.sigstore.json"
+    refuses "signed already" "${test[@]}" release-sign "$t/d"
+    "${test[@]}" release-files "$t/d"
+    refuses "not exactly a release's files" shared release-files "$t/d"
+    refuses "not exactly a release's files" env RELEASE_UNSIGNED=1 "${just[@]}" release-files "$t/d"
+    echo '{}' > "$t/d/r-v1.1.0-provenance.sigstore.json"; shared release-files "$t/d"
+    touch "$t/d/more"; refuses "not exactly a release's files" shared release-files "$t/d"; rm "$t/d/more"
+    cp -r "$t/d" "$t/changed"; echo x >> "$t/changed/tool-linux-amd64"; refuses "FAILED" shared release-files "$t/changed"
+
+    # the notes: titles only, since the last final release
+    commit "feat: one"; tag v1.0.0; commit "feat: two"; tag v1.1.0-rc.1; commit $'fix: three\n\nbody'; tag v1.1.0
+    is "notes" "$(shared release-notes v1.1.0)" $'* fix: three\n* feat: two\n\n**Full changelog**: https://github.com/o/r/compare/v1.0.0...v1.1.0'
+    is "the first release's notes" "$(shared release-notes v1.0.0)" "* feat: one"
+    refuses "no tag v9.0.0 here" shared release-notes v9.0.0
+
+    # drafted & published
+    mkdir "$t/bin"
+    cat > "$t/bin/gh" <<'SH'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ ! -e "$FAKE/down" ]] || { echo "HTTP 502" >&2; exit 1; }
+    case "$1 $2" in
+        "api repos/o/r/commits/"*) cat "$FAKE/commit" ;;
+        "release view") [[ -e "$FAKE/draft" ]] || { echo "release not found" >&2; exit 1; }; cat "$FAKE/draft" ;;
+        "release list") cat "$FAKE/released" ;;
+        "release create"|"release delete"|"release edit") printf '%s\n' "${*/#$FAKE\//}" >> "$FAKE/calls" ;;
+        *) echo "gh: unexpected: $*" >&2; exit 1 ;;
+    esac
+    SH
+    chmod +x "$t/bin/gh"
+    export PATH="$t/bin:$PATH" FAKE=$t
+    GITHUB_SHA=$(git -C "$t/repo" rev-parse HEAD); export GITHUB_SHA
+    echo "$GITHUB_SHA" > "$t/commit"; : > "$t/calls"
+    on() { local ref=$1; shift; env GITHUB_REF="refs/$ref" "${just[@]}" "$@"; }
+    refuses "not on a tag" on heads/main release-draft "$t/d"
+    on tags/v1.1.0 release-draft "$t/d"
+    grep -q '^release create v1.1.0 --repo o/r --draft --verify-tag --title v1.1.0 --notes-file ' "$t/calls" || die "no draft: $(< "$t/calls")"
+    is "files given" "$(grep -o "$t/d/[^ ]*\|d/[^ ]*" "$t/calls" | sort -u | wc -l)" 7
+    if grep -q -- --prerelease "$t/calls"; then die "a final release drafted as a prerelease"; fi
+    : > "$t/calls"; echo true > "$t/draft"; on tags/v1.1.0 release-draft "$t/d"
+    is "a draft left is replaced" "$(cut -d' ' -f1-3 "$t/calls")" $'release delete v1.1.0\nrelease create v1.1.0'
+    : > "$t/calls"; echo false > "$t/draft"; refuses "is published already" on tags/v1.1.0 release-draft "$t/d"
+    touch "$t/down"; refuses "HTTP 502" on tags/v1.1.0 release-draft "$t/d"; rm "$t/down" "$t/draft"
+    echo 0000 > "$t/commit"; refuses "now names 0000" on tags/v1.1.0 release-draft "$t/d"
+    echo true > "$t/draft"; refuses "now names 0000" on tags/v1.1.0 release-promote
+    is "refused: calls" "$(< "$t/calls")" ""
+    echo "$GITHUB_SHA" > "$t/commit"
+    rm "$t/draft"; on tags/v1.1.0-rc.1 release-draft "$t/d"; grep -q -- ' --prerelease ' "$t/calls" || die "a prerelease is not marked so"
+    echo true > "$t/draft"
+    promote() { : > "$t/calls"; printf '%s\n' "${@:2}" > "$t/released"; on "tags/$1" release-promote >/dev/null; cat "$t/calls"; }
+    is "the highest" "$(promote v1.10.0 v1.9.0)" "release edit v1.10.0 --repo o/r --draft=false --latest=true"
+    is "the first" "$(promote v1.0.0)" "release edit v1.0.0 --repo o/r --draft=false --latest=true"
+    is "an older line" "$(promote v1.0.1 v1.10.0 v1.2.0)" "release edit v1.0.1 --repo o/r --draft=false --latest=false"
+    is "a prerelease" "$(promote v2.0.0-rc.1 v1.10.0)" "release edit v2.0.0-rc.1 --repo o/r --draft=false --latest=false"
+    echo false > "$t/draft"; is "published already" "$(promote v1.10.0)" ""
+    rm "$t/draft"; refuses "release not found" on tags/v1.1.0 release-promote
+    echo "test-release-files: ok"

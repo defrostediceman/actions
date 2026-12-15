@@ -79,8 +79,10 @@ jobs:
       - uses: ./checkout
         with:
           fetch-depth: 0
+      - uses: ./setup-podman
       - uses: ./setup-just
       - run: just test-release-tag
+      - run: just test-release-files
 
   sysext:
     name: Sysext
