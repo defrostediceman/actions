@@ -5,6 +5,7 @@
 
 import 'act.just'
 import 'lint.just'
+import 'publish.just'
 import 'release.just'
 import 'rpm.just'
 import 'sysext.just'
