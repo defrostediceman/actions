@@ -145,6 +145,8 @@ test-sysext:
     install -D -m 0755 /dev/stdin "$dir/tree/usr/bin/sysext-test-hello" <<< $'#!/bin/sh\necho sysext-test-ok'
     ln "$dir/tree/usr/bin/sysext-test-hello" "$dir/tree/usr/bin/sysext-test-zz-hard"
     ln -s sysext-test-hello "$dir/tree/usr/bin/sysext-test-soft"
+    # binary data, which must not be read as entries of the image
+    head -c 4000000 /dev/urandom > "$dir/tree/usr/bin/sysext-test-data"
     sysext SYSEXT_TREE="$dir/tree"
     a=$(sha256sum < "$dir/out/sysext-test-1.0.raw")
     sysext SYSEXT_TREE="$dir/tree"
