@@ -4,8 +4,7 @@ act_version := "v0.2.99"
 # or a job id) of WORKFLOW for EVENT (pull_request against origin/main, or push). It runs a clean
 # clone with the tracked edits, so what is committed & changed is tested and untracked files are
 # not, with a throwaway HOME and no secrets. Cross-job artifacts stay in the run's directory.
-# ACTIONS=<path> runs a local copy of defrostediceman/actions in place of its main. sudo fails in
-# the steps, unless ACT_ALLOW_SUDO=1.
+# ACTIONS=<path> runs a local copy of defrostediceman/actions in place of its main.
 [group('act')]
 [positional-arguments]
 act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
@@ -60,17 +59,7 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     fi
     printf 'act: %s of %s for %s, at %.10s with tracked edits, against origin/main %.10s\n' \
         "$job" "$workflow" "$event" "$head" "$base"
-    mkdir "$work/home" "$work/artifacts" "$work/bin"
-    # steps run on this host: one that would change it as root stops here, not on the host, unless
-    # ACT_ALLOW_SUDO=1 says the steps that use sudo were meant to, such as building a test VM's disk
-    if [[ "${ACT_ALLOW_SUDO:-}" == 1 ]]; then
-        echo "act: ACT_ALLOW_SUDO=1: steps may use sudo on this host" >&2
-    else
-        printf '%s\n' '#!/bin/sh' \
-            'echo "act: sudo $* would change this host: gate that step with if: \${{{{ !env.ACT }}" >&2' \
-            'exit 1' > "$work/bin/sudo"
-        chmod +x "$work/bin/sudo"
-    fi
+    mkdir "$work/home" "$work/artifacts"
     # every job runs on this host's architecture, whatever its label says
     if grep -Eq 'ubuntu-[0-9.]+-arm' "$workflow" && [[ "$arch" != arm64 ]]; then
         echo "act: warning: the arm jobs run on this x86_64 host, so they prove nothing about arm" >&2
@@ -89,7 +78,7 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     # every GitHub-hosted label runs here, on this host, as act's self-hosted; the checkout action
     # copies ACT_SOURCE into each job's workspace. XDG_DATA_HOME & XDG_RUNTIME_DIR are the real
     # ones, so rootless podman finds its images & socket: what a step writes there stays.
-    env -i PATH="$work/bin:$PATH" HOME="$work/home" USER="${USER:-$(id -un)}" LANG=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" \
+    env -i PATH="$PATH" HOME="$work/home" USER="${USER:-$(id -un)}" LANG=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" \
         XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
         "$act" "$event" -W "$workflow" -e "$work/event.json" "${select[@]}" \
         -P ubuntu-24.04=-self-hosted -P ubuntu-24.04-arm=-self-hosted -P ubuntu-latest=-self-hosted \

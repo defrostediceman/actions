@@ -34,8 +34,7 @@ local copy of this repository in their place. It needs Linux, podman and `origin
 
 Under act a workflow runs on the host, so every shared action leaves the host as it is, and a repository gates
 with `if: ${{ !env.ACT }}` each step of its own that would change the host, or that needs GitHub alone, such as
-signing or attestation. `sudo` fails under `just act`, saying which step to gate, unless `ACT_ALLOW_SUDO=1` is set for a run whose
-steps use it on purpose, such as building a test VM's disk. Podman's images stay in the
+signing or attestation. A step's `sudo` runs as it would in CI, so gate any that should not touch this host. Podman's images stay in the
 real `XDG_DATA_HOME`, and every job runs on this host's architecture, whatever its label.
 
 A repository gets `just act` with this recipe:
