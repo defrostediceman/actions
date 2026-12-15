@@ -26,6 +26,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: ${{ matrix.persist }}
       # Before setup-just: an action installs just itself when the job has none.
+      - run: "! command -v just"
       - uses: ./setup-podman
       - uses: ./setup-just
       - run: just test-checkout ${{ matrix.persist }}

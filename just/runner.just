@@ -3,7 +3,9 @@
 setup-podman:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ "${CI:-}" == true ]] || { echo "setup-podman is for CI runners only" >&2; exit 1; }
+    # It changes the host for every later job: only on a runner thrown away after one
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted || "${ACT:-}" == true ]] \
+        || { echo "setup-podman is for GitHub-hosted runners only" >&2; exit 1; }
     # act runs in a container that has neither
     if [[ "${ACT:-}" != true ]]; then
         sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0 \
