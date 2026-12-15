@@ -72,10 +72,11 @@ A repository gets `just act`, and `just commitlint`, which lints its commits sin
 `TITLE="..."`) with the shared config as CI does, with these recipes:
 
 ```just
-# The shared actions at main, cached
+# The shared actions: the copy ACTIONS names, as under act, or main, cached
 _actions:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [[ -n ${ACTIONS:-} ]]; then realpath -e -- "$ACTIONS"; exit 0; fi
     d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
     if [[ ! -d "$d/.git" ]]; then
         rm -rf "$d.new"
