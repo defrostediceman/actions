@@ -66,7 +66,7 @@ act *args:
     set -euo pipefail
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     # the shared actions at the same commit as the recipe
-    ACTIONS=${ACTIONS:-$d} exec just --justfile "$d/just/shared.just" --working-directory . act "$@"
+    ACTIONS=${ACTIONS:-$d} exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . act "$@"
 
 # Lints the commits after FROM up to TO, or TITLE, as CI does
 [positional-arguments]
@@ -74,7 +74,7 @@ commitlint from="origin/main" to="HEAD":
     #!/usr/bin/env bash
     set -euo pipefail
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
-    FROM=$1 TO=$2 exec just --justfile "$d/just/shared.just" --working-directory . lint
+    FROM=$1 TO=$2 exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . lint
 ```
 
 ## RPM signing key
