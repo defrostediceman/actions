@@ -205,12 +205,13 @@ test-sysext:
     refuses "two RPMs named" SYSEXT_RPMS="$dir/dup/a $dir/dup/b"
     echo "test-sysext: ok"
 
-# CI runners only: merges the image the sysext action built into this host's /usr, runs its
+# GitHub's runners only: merges the image the sysext action built into this host's /usr, runs its
 # program from there, and unmerges it
 test-sysext-merge image:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ "${CI:-}" == true && "${ACT:-}" != true ]] || { echo "test-sysext-merge changes /usr: GitHub's runners only" >&2; exit 1; }
+    # not CI, which is easily set by hand on a host whose /usr this would change
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${ACT:-}" != true ]] || { echo "test-sysext-merge changes /usr: GitHub's runners only" >&2; exit 1; }
     [[ ! -e /usr/bin/sysext-test-hello ]] || { echo "test-sysext-merge: /usr/bin/sysext-test-hello is there already" >&2; exit 1; }
     # under its own name, NAME-VERSION.raw, as a host gets it
     target=/run/extensions/$(basename "{{ image }}")
