@@ -89,6 +89,15 @@ release-sums dir:
     names=$(files)
     if grep -E '^SHA256SUMS$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-sums: there already" >&2; exit 1; fi
     mapfile -t names <<<"$names"
+    # sums the build wrote of its own, which signing an RPM makes wrong
+    for f in "${names[@]}"; do
+        (( $(stat -c %s -- "$f") < 1000000 )) && grep -qaE '^[0-9a-f]{64} [ *]' "$f" || continue
+        while read -r sum name || [[ -n "$sum" ]]; do
+            name=${name#\*}
+            [[ "$sum" =~ ^[0-9a-f]{64}$ && -f "./${name##*/}" ]] || continue
+            [[ "$(sha256sum < "./${name##*/}")" == "$sum "* ]] || { echo "release-sums: $f has another sum for ${name##*/}: leave out what signing changes, the RPMs" >&2; exit 1; }
+        done < "$f"
+    done
     sha256sum -- "${names[@]}" > SHA256SUMS
     cat SHA256SUMS
 
@@ -292,24 +301,31 @@ release-promote:
     gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f tag_name="$tag" -F draft=false -f make_latest="$latest" >/dev/null
     echo "release-promote: $tag is published (latest: $latest)"
 
-# In CI, in a run started on a tag: gives the output `from`, the commit of the last final release
-# before the tag, or zeros if there is none: what is linted is what comes after
+# In CI, in a run started on a tag, before anything is built: fails unless JOB, the job context, is of
+# WORKFLOW_REF, which the signatures will name, & the tag is not published. Gives the output `from`,
+# the commit of the last final release before the tag, or zeros: what is linted is what comes after.
 [group('release')]
-release-base:
+release-start:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ _finals }}
     {{ _whole }}
     {{ _publish }}
+    {{ _github }}
     on_tag
-    commit=$(git rev-parse --verify -q "refs/tags/$tag^{commit}") || { echo "release-base: no tag $tag here" >&2; exit 1; }
+    called=$(jq -r '.workflow_ref // "a workflow GitHub does not name"' <<<"${JOB:?}")
+    [[ "$called" == "${WORKFLOW_REF:?}" ]] || { echo "::error::release: called as $called: call it as $WORKFLOW_REF" >&2; exit 1; }
+    there=$(releases)
+    # a second signing would put other files' signatures for the tag in the public log
+    if grep -q ' false$' <<<"$there"; then echo "::error::release: $tag is published already" >&2; exit 1; fi
+    commit=$(git rev-parse --verify -q "refs/tags/$tag^{commit}") || { echo "release-start: no tag $tag here" >&2; exit 1; }
     whole "$commit"
     tags=$(git tag --merged "$commit")
     last=$(finals <<<"$tags" | { grep -vxF -- "$tag" || true; } | tail -1)
     from=0000000000000000000000000000000000000000
     [[ -z "$last" ]] || from=$(git rev-parse "refs/tags/$last^{commit}")
     echo "from=$from" >> "${GITHUB_OUTPUT:-/dev/null}"
-    echo "release-base: ${last:-the start} $from"
+    echo "release-start: $tag, after ${last:-nothing}"
 
 # Takes the files the caller's build wrote in DIR as far as a release would go without publishing it:
 # handed on, signed with keys made for the run & checked. For pull requests & act. DIR is not changed.

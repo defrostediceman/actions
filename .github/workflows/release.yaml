@@ -10,6 +10,10 @@ on:
         description: The caller's just recipes that must pass, separated by spaces
         type: string
         default: ci
+      lint:
+        description: "false: do not lint the commits since the last release, when one on main that cannot be mended fails"
+        type: boolean
+        default: true
       assets:
         description: The caller's just recipe that writes the release's files, given the tag & an empty directory
         type: string
@@ -32,11 +36,6 @@ on:
 
 permissions: {}
 
-# not the name a caller would give its own group, which would wait for itself
-concurrency:
-  group: shared-release-${{ github.repository }}-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   verify:
     name: Verify
@@ -46,17 +45,20 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
-      from: ${{ steps.base.outputs.from }}
+      from: ${{ steps.start.outputs.from }}
     steps:
       - uses: defrostediceman/actions/checkout@main
         with:
           fetch-depth: 0
       - id: tag
         uses: defrostediceman/actions/verify-tag@main
-      - id: base
+      # before anything is signed, which cannot be taken back
+      - id: start
         uses: defrostediceman/actions/release-step@main
         with:
-          step: base
+          step: start
+          job: ${{ toJSON(job) }}
+          workflow-ref: defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
 
   check:
     name: Check
@@ -69,14 +71,20 @@ jobs:
       - uses: defrostediceman/actions/checkout@main
         with:
           fetch-depth: 0
-      - uses: defrostediceman/actions/lint@main
+      - if: inputs.lint
+        uses: defrostediceman/actions/lint@main
         with:
           from: ${{ needs.verify.outputs.from }}
           to: ${{ github.sha }}
+      - uses: defrostediceman/actions/setup-podman@main
       - uses: defrostediceman/actions/setup-just@main
       - env:
           CHECK: ${{ inputs.check }}
-        run: read -ra recipes <<<"$CHECK" && just "${recipes[@]}"
+        # on one line or several; with none, just would run the default recipe & pass
+        run: |
+          mapfile -t recipes < <(tr -s '[:space:]' '\n' <<<"$CHECK" | sed '/^$/d')
+          (( ${#recipes[@]} )) || { echo "release: check names no recipe" >&2; exit 1; }
+          just "${recipes[@]}"
 
   build:
     name: Build
@@ -107,7 +115,7 @@ jobs:
           name: release-built
           path: ${{ runner.temp }}/release
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
           overwrite: true
 
   # It has no checkout: none of the caller's code is here.
@@ -174,6 +182,10 @@ jobs:
     needs: sign
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # one run at a time makes or publishes a tag's draft
+    concurrency:
+      group: shared-release-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -198,6 +210,10 @@ jobs:
     needs: [sign, draft]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # one run at a time makes or publishes a tag's draft
+    concurrency:
+      group: shared-release-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:

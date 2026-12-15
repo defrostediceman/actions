@@ -11,15 +11,15 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: shared-release-${{ github.repository }}-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   promote:
     name: Publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # one run at a time makes or publishes a tag's draft
+    concurrency:
+      group: shared-release-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:

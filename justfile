@@ -2,6 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 busybox := "docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 shellcheck := "docker.io/koalaman/shellcheck:v0.11.0@sha256:b9389b73c8f26f710a7171cb7d8848a34a9c1e07a7865e727c9ec4ce99f9a83f"
+yq := "docker.io/mikefarah/yq:4.55.1@sha256:81391c62d49cfc1a6be02521edecf1ad096122868317d933d8e6b4fac43aa8e9"
 actionlint := "docker.io/rhysd/actionlint:1.7.8@sha256:2e7e9ce013f9594aa06aaa5194070a6398bd07bd95f78d6ea3cb9bcee36ce90c"
 
 import 'just/shared.just'
@@ -418,6 +419,13 @@ test-release-files:
     for name in SHA256SUMS x.sigstore.json x-provenance; do fresh; touch "$t/d/$name"; refuses "signing writes these" shared release-hash "$t/d"; done
     rm -rf "$t/d"; mkdir "$t/d"; refuses "is empty" shared release-hash "$t/d"
 
+    # sums of the build's own, which signing an RPM makes wrong
+    for mark in ' ' '*'; do
+        fresh; ( cd "$t/d" && sha256sum * | sed "s/  / $mark/" > checksums.txt ); shared release-sums "$t/d" >/dev/null; rm "$t/d/SHA256SUMS"
+        echo signed >> "$t/d/tool-1.0-rc.1-1.x86_64.rpm"; refuses "checksums.txt has another sum for tool-1.0-rc.1-1.x86_64.rpm" shared release-sums "$t/d"
+        sed -i /rpm/d "$t/d/checksums.txt"; shared release-sums "$t/d" >/dev/null
+    done
+
     # signed
     test=(env RELEASE_SIGN_TEST=1 "${just[@]}")
     fresh; refuses "no SHA256SUMS" "${test[@]}" release-sign "$t/d"
@@ -484,13 +492,6 @@ test-release-files:
     is "notes" "$(shared release-notes v1.1.0)" $'* fix: three\n* feat: two\n\n**Full changelog**: https://github.com/o/r/compare/v1.0.0...v1.1.0'
     is "the first release's notes" "$(shared release-notes v1.0.0)" "* feat: one"
     refuses "no tag v9.0.0 here" shared release-notes v9.0.0
-    # what is linted: the commits since it
-    base() { : > "$t/output"; GITHUB_REF=refs/tags/$1 shared release-base >/dev/null; cat "$t/output"; }
-    is "the base" "$(base v1.1.0)" "from=$(git -C "$t/repo" rev-parse 'v1.0.0^{commit}')"
-    is "a prerelease's base" "$(base v1.1.0-rc.1)" "from=$(git -C "$t/repo" rev-parse 'v1.0.0^{commit}')"
-    is "the first release's base" "$(base v1.0.0)" from=0000000000000000000000000000000000000000
-    refuses "not on a tag" env GITHUB_REF=refs/heads/main "${just[@]}" release-base
-
     git clone -q --depth 1 --branch v1.1.0 "file://$t/repo" "$t/shallow" 2>/dev/null
     refuses "the history is cut off" {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/shallow" release-notes v1.1.0
 
@@ -526,6 +527,26 @@ test-release-files:
     is "the signing job's sums" "$final" "$SUMS"
     on() { local ref=$1; shift; env GITHUB_REF="refs/$ref" "${just[@]}" "$@"; }
     state() { jq -c '[.[] | [.id, .tag_name, .draft, .prerelease, (.assets | length)]]' "$t/releases"; }
+    # before any of it
+    ref=w/a/.github/workflows/release.yaml@refs/heads/main
+    start() { : > "$t/output"; JOB="{\"workflow_ref\": \"${2-$ref}\"}" WORKFLOW_REF=$ref on "tags/$1" release-start >/dev/null && cat "$t/output"; }
+    zeros=0000000000000000000000000000000000000000
+    is "what follows the last release" "$(start v1.1.0)" "from=$(git -C "$t/repo" rev-parse 'v1.0.0^{commit}')"
+    is "a prerelease" "$(start v1.1.0-rc.1)" "from=$(git -C "$t/repo" rev-parse 'v1.0.0^{commit}')"
+    is "the first release" "$(start v1.0.0)" "from=$zeros"
+    git -C "$t/repo" tag -a -m x v0.9.0 'v1.0.0^{commit}'; commit "fix: four"; tag v1.1.1
+    is "the highest of several" "$(start v1.1.1)" "from=$(git -C "$t/repo" rev-parse 'v1.1.0^{commit}')"
+    git -C "$t/repo" tag -d v1.1.1 v0.9.0 >/dev/null; git -C "$t/repo" reset -q --hard HEAD~1
+    for called in w/a/.github/workflows/release.yaml@refs/heads/x w/a/.github/workflows/release.yaml@refs/tags/v1 x/a/.github/workflows/release.yaml@refs/heads/main; do
+        refuses "call it as $ref" start v1.1.0 "$called"
+    done
+    refuses "a workflow GitHub does not name" env JOB='{}' WORKFLOW_REF=$ref GITHUB_REF=refs/tags/v1.1.0 "${just[@]}" release-start
+    refuses "not on a tag" env JOB='{}' WORKFLOW_REF=$ref GITHUB_REF=refs/heads/main "${just[@]}" release-start
+    refuses "the history is cut off" env JOB="{\"workflow_ref\": \"$ref\"}" WORKFLOW_REF=$ref GITHUB_REF=refs/tags/v1.1.0 \
+        {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/shallow" release-start
+    echo '[{"id": 1, "tag_name": "v1.1.0", "draft": true}]' > "$t/releases"; start v1.1.0 >/dev/null
+    echo '[{"id": 1, "tag_name": "v1.1.0", "draft": false}]' > "$t/releases"; refuses "is published already" start v1.1.0
+    echo '[]' > "$t/releases"
     refuses "not on a tag" on heads/main release-draft "$t/d"
     refuses "is not vMAJOR.MINOR.PATCH" on tags/v1 release-draft "$t/d"
     refuses "SUMS is not set" env SUMS= GITHUB_REF=refs/tags/v1.1.0 "${just[@]}" release-draft "$t/d"
@@ -594,3 +615,64 @@ test-release-verify:
     refuses "expected GithubWorkflowRef" GITHUB_REF=refs/tags/v0.9.0
     refuses "no matching CertificateIdentity" WORKFLOW_REF=defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
     echo "test-release-verify: ok"
+
+# Run in CI: a dry run signs a copy of a build's files, RPMs too, & refuses what a release would
+test-release-dry-run:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$(mktemp -d)
+    trap 'rm -rf -- "$d"' EXIT
+    just test-rpm-build "$d/built"
+    echo tool > "$d/built/tool"
+    before=$(sha256sum "$d/built/"*)
+    dry() { just --justfile just/shared.just release-dry-run "$d/built" 2>&1; }
+    out=$(dry) || { echo "$out" >&2; exit 1; }
+    for said in "2 files unchanged" "1 RPMs signed" "3 files signed" "release-dry-run: 6 files"; do
+        grep -qF -- "$said" <<<"$out" || { echo "test-release-dry-run: not '$said': $out" >&2; exit 1; }
+    done
+    [[ "$(sha256sum "$d/built/"*)" == "$before" ]] || { echo "test-release-dry-run: it changed the build" >&2; exit 1; }
+    ( cd "$d/built" && sha256sum -- * > checksums.txt )
+    if out=$(dry); then echo "test-release-dry-run: accepted sums of unsigned RPMs" >&2; exit 1; fi
+    grep -qF "checksums.txt has another sum" <<<"$out" || { echo "test-release-dry-run: $out" >&2; exit 1; }
+    echo "test-release-dry-run: ok"
+
+# Run in CI: the release workflow keeps what makes it safe, which no run of it before a release would show
+test-release-workflow:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    json() { podman run --rm -i --network=none {{ yq }} -o=json . < "$1"; }
+    release=$(json .github/workflows/release.yaml) promote=$(json .github/workflows/promote.yaml) step=$(json release-step/action.yaml)
+    holds() {
+        local what=$1 doc=$2 want=$3
+        [[ "$(jq "$want" <<<"$doc")" == true ]] || { echo "test-release-workflow: not so: $what" >&2; exit 1; }
+    }
+    steps='def step($s): (.uses // "") == "defrostediceman/actions/release-step@main" and .with.step == $s;'
+    holds "each job's permissions, & none above them" "$release" '.permissions == {} and (.jobs | map_values(.permissions)) == {
+        verify: {contents: "read"}, check: {contents: "read"}, build: {contents: "read"},
+        sign: {attestations: "write", "id-token": "write"}, draft: {contents: "write"}, promote: {contents: "write"}}'
+    holds "only sign has the release environment" "$release" '[.jobs | to_entries[] | select(.value.environment) | [.key, .value.environment]] == [["sign", "release"]]'
+    holds "only sign names a secret" "$release" '[.jobs | to_entries[] | select(.value | tostring | test("secrets\\.|secrets\\[")) | .key] == ["sign"]'
+    holds "nothing after verify but by way of it" "$release" '(.jobs | map_values(.needs)) == {verify: null, check: "verify", build: ["verify", "check"], sign: "build", draft: "sign", promote: ["sign", "draft"]}'
+    holds "no job runs whatever came before" "$release" '[.jobs[] | .if // empty] == ["inputs.promote"] and ([.. | .["continue-on-error"]? // empty] == [])'
+    holds "no caller's code in verify, sign, draft or promote" "$release" '[.jobs | .verify, .sign, .draft, .promote | .steps[] | select(.run)] == []'
+    holds "sign checks nothing out" "$release" '[.jobs.sign.steps[].uses | select(test("checkout"))] == []'
+    holds "verify reads the tag, then the workflow called" "$release" "$steps"'.jobs.verify.steps | (.[1].uses == "defrostediceman/actions/verify-tag@main") and (.[2] | step("start") and .with.job == "${{{{ toJSON(job) }}" and .with["workflow-ref"] == "defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main")'
+    holds "sign checks the build's sums first" "$release" "$steps"'.jobs.sign.steps | (.[0].uses | startswith("actions/download-artifact@")) and (.[1] | step("recheck") and .with.sums == "${{{{ needs.build.outputs.sums }}" and .if == null)'
+    holds "sign signs as the workflow verify wants" "$release" "$steps"'[.jobs.verify.steps[], .jobs.sign.steps[] | .with["workflow-ref"] // empty] | length == 2 and .[0] == .[1]'
+    holds "RPMs, sums, provenance, signatures, in that order" "$release" '[.jobs.sign.steps[] | .with.step // (.uses | sub("@.*"; "") | sub(".*/"; ""))] == ["download-artifact", "recheck", "rpm-sign", "sums", "attest", "sign", "files", "upload-artifact"]'
+    holds "draft & promote take what sign gave" "$release" "$steps"'[.jobs.draft.steps[], .jobs.promote.steps[] | select(step("draft") or step("promote")) | .with.sums] == ["${{{{ needs.sign.outputs.sums }}", "${{{{ needs.sign.outputs.sums }}"]'
+    holds "the shared actions at main, & the others by their commit" "$release" '[.jobs[].steps[].uses // empty | select(test("^(defrostediceman/actions/[a-z-]+@main|actions/[a-z-]+@[0-9a-f]{40})$") | not)] == []'
+    group=$(jq -c .jobs.draft.concurrency <<<"$release")
+    [[ "$group" == *'github.ref '* && "$(jq -c .jobs.promote.concurrency <<<"$release")" == "$group" && "$(jq -c .jobs.promote.concurrency <<<"$promote")" == "$group" ]] \
+        || { echo "test-release-workflow: not so: drafts & promotions of a tag take turns" >&2; exit 1; }
+    holds "promote.yaml takes its sums & no more than it needs" "$promote" '.permissions == {} and .jobs.promote.permissions == {contents: "write"} and (.jobs.promote.steps | length) == 1 and .jobs.promote.steps[0].with == {step: "promote", sums: "${{{{ inputs.sums }}"}'
+    holds "the step gives the token to those that need it" "$step" '.runs.steps[1].env.GH_TOKEN | contains("start") and contains("draft") and contains("promote") and (contains("sign") | not)'
+    # the check job's own script, with stand-ins for just
+    t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' EXIT
+    printf '#!/bin/sh\necho "$*"\n' > "$t/just"; chmod +x "$t/just"
+    script=$(jq -r '.jobs.check.steps[-1].run' <<<"$release")
+    check() { PATH="$t:$PATH" CHECK=$1 bash -eo pipefail -c "$script"; }
+    for names in "ci e2e" $'ci\ne2e\n' $'\n ci\te2e '; do [[ "$(check "$names")" == "ci e2e" ]] || { echo "test-release-workflow: check ran $(check "$names")" >&2; exit 1; }; done
+    for none in "" $' \n'; do if check "$none" >/dev/null 2>&1; then echo "test-release-workflow: no check passed" >&2; exit 1; fi; done
+    echo "test-release-workflow: ok"

@@ -83,17 +83,21 @@ jobs:
       RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
 ```
 
-- `check` names the `just` recipes that must pass. `assets` names the one that writes the release's files, given the
+- `check` names the `just` recipes that must pass, on one line or several. `assets` names the one that writes the release's files, given the
   tag and an empty directory: plain files, in letters, digits, `_`, `+`, `-` and single dots, since GitHub renames any
   other. A prerelease's RPM, whose version has a `~`, needs a file name without it.
+  It does not write `SHA256SUMS`, which the workflow does, and sums of its own, such as a `checksums.txt`, leave the
+  RPMs out, since signing changes them.
+- `lint: false` skips linting the commits since the last release. They are on `main`, where one that fails cannot be
+  mended, and would fail every release after it; or they are older than the convention.
 - The caller's code runs only in jobs with no secret, identity or write access. The job that signs has none of it,
   and signs only files whose sums the build gave.
 - Every file, and `SHA256SUMS`, has a Sigstore bundle beside it, `<file>.sigstore.json`, and
   `<repository>-<tag>-provenance.sigstore.json` is their build provenance. RPMs are signed with [the shared key](#rpm-signing-key).
 - The repository needs an environment `release`, for `v*` tags only, with the secret `RPM_SIGNING_KEY` if it releases
-  RPMs. The workflow must be called at `@main`: the signatures name it, and any other ref fails.
-- `promote: false` leaves the draft, for jobs of the caller's that try it first, then
-  [promote.yaml](.github/workflows/promote.yaml) with `sums: ${{ needs.release.outputs.sums }}`.
+  RPMs. The workflow must be called at `@main`: the signatures name it, and any other ref fails
+  before anything is built. So does a tag that is published already.
+- `promote: false` leaves the draft, for jobs of the caller's that [try it first](#trying-a-draft-first).
 - A prerelease, such as `v1.2.0-rc.1`, is tagged by hand, and is never the latest. A private repository's release has
   sums but no signatures.
 - The notes are the titles of the commits.
@@ -106,6 +110,34 @@ cosign verify-blob --bundle FILE.sigstore.json \
   --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
   --certificate-github-workflow-repository OWNER/REPOSITORY \
   --certificate-github-workflow-ref refs/tags/TAG FILE
+
+gh attestation verify FILE --repo OWNER/REPOSITORY --source-ref refs/tags/TAG \
+  --signer-workflow defrostediceman/actions/.github/workflows/release.yaml
+```
+
+### Trying a draft first
+
+With `promote: false` in the job above, these come after it. Only a job with `contents: write` sees a draft, and the
+draft must keep exactly its files: promote.yaml refuses any other.
+
+```yaml
+  try:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+  promote:
+    needs: [release, try]
+    permissions:
+      contents: write
+    uses: defrostediceman/actions/.github/workflows/promote.yaml@main
+    with:
+      sums: ${{ needs.release.outputs.sums }}
 ```
 
 ## Running CI locally with act
