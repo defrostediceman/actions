@@ -107,6 +107,7 @@ jobs:
         with:
           step: sums
           dir: ${{ runner.temp }}/release
+          sums: ${{ steps.hash.outputs.sums }}
       - id: files
         uses: ./release-step
         with:

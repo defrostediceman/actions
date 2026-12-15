@@ -112,7 +112,7 @@ cosign verify-blob --bundle FILE.sigstore.json \
   --certificate-github-workflow-ref refs/tags/TAG FILE
 
 gh attestation verify FILE --repo OWNER/REPOSITORY --source-ref refs/tags/TAG \
-  --signer-workflow defrostediceman/actions/.github/workflows/release.yaml
+  --cert-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
 ```
 
 ### Trying a draft first

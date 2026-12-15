@@ -78,7 +78,8 @@ release-recheck dir:
     sha256sum --quiet --strict -c - <<<"$SUMS" || { echo "release-recheck: $1 has changed" >&2; exit 1; }
     echo "release-recheck: $(wc -l <<<"$names") files unchanged"
 
-# Writes SHA256SUMS of every file in DIR, once the RPMs are signed: signing changes them
+# Writes SHA256SUMS of every file in DIR, once the RPMs are signed: signing changes them. SUMS is what
+# release-hash gave, from before.
 [group('release')]
 [positional-arguments]
 release-sums dir:
@@ -89,15 +90,12 @@ release-sums dir:
     names=$(files)
     if grep -E '^SHA256SUMS$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-sums: there already" >&2; exit 1; fi
     mapfile -t names <<<"$names"
-    # sums the build wrote of its own, which signing an RPM makes wrong
-    for f in "${names[@]}"; do
-        (( $(stat -c %s -- "$f") < 1000000 )) && grep -qaE '^[0-9a-f]{64} [ *]' "$f" || continue
-        while read -r sum name || [[ -n "$sum" ]]; do
-            name=${name#\*}
-            [[ "$sum" =~ ^[0-9a-f]{64}$ && -f "./${name##*/}" ]] || continue
-            [[ "$(sha256sum < "./${name##*/}")" == "$sum "* ]] || { echo "release-sums: $f has another sum for ${name##*/}: leave out what signing changes, the RPMs" >&2; exit 1; }
-        done < "$f"
-    done
+    # a file of the build's that holds the sum a file had before it was signed, in whatever format,
+    # would be published wrong
+    while read -r sum name; do
+        [[ -f "$name" && "$(sha256sum < "$name")" != "$sum "* ]] || continue
+        if grep -laiF -- "$sum" "${names[@]}" >&2; then echo "release-sums: that holds the sum $name had before it was signed: leave the RPMs out of it" >&2; exit 1; fi
+    done <<<"${SUMS:?}"
     sha256sum -- "${names[@]}" > SHA256SUMS
     cat SHA256SUMS
 
@@ -132,6 +130,8 @@ release-sign dir:
     GITHUB_OUTPUT= RELEASE_UNSIGNED=1 "${just[@]}" release-files "$dir"
     cd -- "$dir"
     names=$(files)
+    # nor one whose RPMs the shared key did not sign, whatever step was to see to it
+    if [[ "$test" != 1 ]] && grep -q '\.rpm$' <<<"$names"; then "${just[@]}" rpm-verify "$dir"; fi
     mapfile -t names <<<"$names"
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
@@ -340,7 +340,9 @@ release-dry-run dir:
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
     cp -r -- "$1" "$work/release"
-    SUMS=$(cd "$1" && sha256sum -- *) "${just[@]}" release-recheck "$work/release"
+    SUMS=$(cd "$1" && sha256sum -- *)
+    export SUMS
+    "${just[@]}" release-recheck "$work/release"
     if compgen -G "$work/release/*.rpm" >/dev/null; then RPM_SIGN_TEST=1 "${just[@]}" rpm-sign "$work/release"; fi
     "${just[@]}" release-sums "$work/release"
     RELEASE_SIGN_TEST=1 "${just[@]}" release-sign "$work/release"

@@ -118,7 +118,8 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  # It has no checkout: none of the caller's code is here.
+  # It has no checkout: none of the caller's code is here. Two runs of a tag at once could both sign,
+  # but only one's files are published: drafts & promotions take turns, & each checks its own sums.
   sign:
     name: Sign
     needs: build
@@ -150,6 +151,7 @@ jobs:
         with:
           step: sums
           dir: release
+          sums: ${{ needs.build.outputs.sums }}
       - id: attest
         if: ${{ !github.event.repository.private }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
