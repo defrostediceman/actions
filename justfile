@@ -588,3 +588,33 @@ test-release-verify:
     refuses "expected GithubWorkflowRef" GITHUB_REF=refs/tags/v0.9.0
     refuses "no matching CertificateIdentity" WORKFLOW_REF=defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
     echo "test-release-verify: ok"
+
+# Run in CI: under act a step is given the copy of the shared actions that act itself uses, & only
+# when there is one
+test-act:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' EXIT
+    git init -q -b main "$t/repo"
+    mkdir -p "$t/repo/.github/workflows"
+    cat > "$t/repo/.github/workflows/ci.yaml" <<'YAML'
+    on: pull_request
+    jobs:
+      t:
+        runs-on: ubuntu-24.04
+        steps:
+          - run: echo "a step has ACTIONS=<${ACTIONS:-}>"
+    YAML
+    cd "$t/repo"
+    git add -A
+    git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m "ci: test"
+    git update-ref refs/remotes/origin/main HEAD
+    git remote add origin https://github.com/o/r
+    run() { {{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$PWD" act > "$t/log" 2>&1 || { cat "$t/log" >&2; exit 1; }; }
+    gives() { grep -qF "a step has ACTIONS=<$1>" "$t/log" || { echo "test-act: a step was not given ACTIONS=<$1>:" >&2; cat "$t/log" >&2; exit 1; }; }
+    ACTIONS={{ quote(justfile_directory()) }} run
+    gives {{ quote(justfile_directory()) }}
+    ACTIONS= run
+    gives ""
+    echo "test-act: ok"

@@ -92,12 +92,12 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     [[ -n "$port" ]] || { echo "act: found no free port for its artifact server" >&2; exit 1; }
     # the shared actions as they are in a local copy, not on GitHub: ACTIONS, or this clone when it
     # is the actions repository itself
-    local=()
-    if [[ -n "$actions" ]]; then
-        local=(--local-repository "defrostediceman/actions@main=$actions")
-    elif [[ "$(git remote get-url origin 2>/dev/null)" =~ github\.com[:/]defrostediceman/actions(\.git)?$ ]]; then
-        local=(--local-repository "defrostediceman/actions@main=$work/repo")
+    if [[ -z "$actions" && "$(git remote get-url origin 2>/dev/null)" =~ github\.com[:/]defrostediceman/actions(\.git)?$ ]]; then
+        actions=$work/repo
     fi
+    # & for a step's own recipes, which fetch the shared ones unless ACTIONS names a copy
+    local=()
+    [[ -z "$actions" ]] || local=(--local-repository "defrostediceman/actions@main=$actions" --env ACTIONS="$actions")
     # every GitHub-hosted label runs here, on this host, as act's self-hosted; the checkout action
     # copies ACT_SOURCE into each job's workspace. XDG_DATA_HOME & XDG_RUNTIME_DIR are the real
     # ones, so rootless podman finds its images & socket: what a step writes there stays.
