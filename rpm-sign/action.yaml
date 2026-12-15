@@ -1,0 +1,23 @@
+name: RPM sign
+description: Sign every RPM in a directory with the shared post-quantum key, and check each against the published key.
+inputs:
+  dir:
+    description: The directory whose RPMs are signed in place
+    required: true
+  key:
+    description: The private key, such as secrets.RPM_SIGNING_KEY from a tag-only release environment
+    default: ""
+  test:
+    description: "true: sign with a key made for the run instead, for dry runs & act"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+        RPM_SIGNING_KEY: ${{ inputs.key }}
+        RPM_SIGN_TEST: ${{ inputs.test == 'true' && '1' || '' }}
+      run: |
+        "$GITHUB_ACTION_PATH/../run.sh" setup-podman
+        "$GITHUB_ACTION_PATH/../run.sh" rpm-sign "$DIR"

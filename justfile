@@ -59,3 +59,31 @@ test-lint:
     FROM=--all rejects "a FROM that is an option"
     FROM=0000000000000000000000000000000000000000 TO=HEAD lint
     echo "test-lint: ok"
+
+# Run in CI: rpm-sign signs a built RPM with a key made for the run, and refuses a key that is not
+# the published one's
+test-rpm-sign:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d)
+    trap 'rm -rf -- "$dir"' EXIT
+    mkdir "$dir/rpms" "$dir/other"
+    podman run --rm --security-opt label=disable -v "$dir:/out" {{ fedora_image }} bash -euo pipefail -c '
+        dnf -q install -y rpm-build sequoia-sq >/dev/null
+        printf "%s\n" "Name: rpm-sign-test" "Version: 1" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
+            "%description" "test" "%files" > /tmp/t.spec
+        rpmbuild -bb --define "_rpmdir /tmp/rpms" /tmp/t.spec >/dev/null 2>&1
+        cp /tmp/rpms/noarch/*.rpm /out/rpms/
+        export HOME=$(mktemp -d)
+        sq key generate --batch --own-key --without-password --profile rfc9580 --cipher-suite mldsa65-ed25519 \
+            --can-sign --cannot-encrypt --cannot-authenticate --name other --expiration 1d \
+            --output /out/other/private --rev-cert "$HOME/rev" 2>/dev/null'
+    cp "$dir/rpms/"*.rpm "$dir/other/"
+    RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms"
+    if RPM_SIGNING_KEY=$(<"$dir/other/private") just --justfile just/shared.just rpm-sign "$dir/other" >/dev/null 2>&1; then
+        echo "test-rpm-sign: signed with a key that is not the published one" >&2; exit 1
+    fi
+    if RPM_SIGNING_KEY= just --justfile just/shared.just rpm-sign "$dir/other" >/dev/null 2>&1; then
+        echo "test-rpm-sign: signed with no key" >&2; exit 1
+    fi
+    echo "test-rpm-sign: ok"

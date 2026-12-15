@@ -5,4 +5,5 @@
 
 import 'act.just'
 import 'lint.just'
+import 'rpm.just'
 import 'runner.just'

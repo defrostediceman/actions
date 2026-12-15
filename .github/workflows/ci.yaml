@@ -62,3 +62,4 @@ jobs:
       - uses: ./setup-podman
       - uses: ./setup-just
       - run: just test-lint
+      - run: just test-rpm-sign

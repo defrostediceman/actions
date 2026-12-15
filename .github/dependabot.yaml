@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directories: ["/", "/checkout", "/lint", "/setup-just", "/setup-podman"]
+    directories: ["/", "/checkout", "/lint", "/rpm-sign", "/setup-just", "/setup-podman"]
     schedule:
       interval: weekly
     cooldown:
