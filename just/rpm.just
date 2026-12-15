@@ -18,6 +18,11 @@ rpm-sign dir:
     trap 'rm -rf -- "$keys"' EXIT
     test=false
     if [[ "${RPM_SIGN_TEST:-}" == 1 ]]; then
+        # a release signed with a key made for the run could be checked by no one
+        if [[ "${GITHUB_REF:-}" == refs/tags/v* && "${ACT:-}" != true ]]; then
+            echo "rpm-sign: test signing refused for the release of ${GITHUB_REF#refs/tags/}" >&2; exit 1
+        fi
+        echo "rpm-sign: signing with a key made for the run: these RPMs verify with no published key" >&2
         test=true
     else
         [[ -n "${RPM_SIGNING_KEY:-}" ]] || { echo "rpm-sign: RPM_SIGNING_KEY is not set" >&2; exit 1; }
@@ -40,11 +45,17 @@ rpm-sign dir:
         [[ -n $want ]] || { echo "rpm-sign: the public key is no OpenPGP certificate" >&2; exit 1; }
         [[ $(fingerprint /keys/private) == "$want" ]] \
             || { echo "rpm-sign: RPM_SIGNING_KEY is not the key of RPM-GPG-KEY-defrostediceman" >&2; exit 1; }
-        sq key import /keys/private >/dev/null 2>&1
-        rpmsign --rpmv6 --define "_openpgp_sign sq" --define "_openpgp_sign_id $want" --addsign /rpms/*.rpm >/dev/null
+        sq key import /keys/private >/dev/null
+        # --resign drops any signature already there, so only this key signs
+        rpmsign --rpmv6 --define "_openpgp_sign sq" --define "_openpgp_sign_id $want" --resign /rpms/*.rpm >/dev/null
         rpmkeys --import /keys/public
         for r in /rpms/*.rpm; do
             out=$(rpmkeys --checksig "$r")
             [[ $out == *": digests signatures OK" ]] || { echo "rpm-sign: $out" >&2; exit 1; }
+            # the only signatures: v6, by this post-quantum key; no v3 or v4 header signature
+            sigs=$(rpm -qp --nosignature --qf "[%{OPENPGP:pgpsig}\n]" "$r")
+            legacy=$(rpm -qp --nosignature --qf "%{RSAHEADER:pgpsig}%{DSAHEADER:pgpsig}" "$r")
+            [[ -n $sigs && $legacy == "(none)(none)" ]] && ! grep -qv "^ML-DSA-65+Ed25519/" <<<"$sigs" \
+                || { echo "rpm-sign: $r has other signatures: $sigs $legacy" >&2; exit 1; }
         done
         echo "rpm-sign: $(ls /rpms/*.rpm | wc -l) RPMs signed by $want"'

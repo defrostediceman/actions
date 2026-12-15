@@ -80,6 +80,11 @@ test-rpm-sign:
             --output /out/other/private --rev-cert "$HOME/rev" 2>/dev/null'
     cp "$dir/rpms/"*.rpm "$dir/other/"
     RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms"
+    # signed again: only the new key's signature is left
+    RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms"
+    if GITHUB_REF=refs/tags/v1.0.0 ACT= RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms" >/dev/null 2>&1; then
+        echo "test-rpm-sign: test-signed a release" >&2; exit 1
+    fi
     if RPM_SIGNING_KEY=$(<"$dir/other/private") just --justfile just/shared.just rpm-sign "$dir/other" >/dev/null 2>&1; then
         echo "test-rpm-sign: signed with a key that is not the published one" >&2; exit 1
     fi
