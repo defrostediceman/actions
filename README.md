@@ -10,7 +10,7 @@ Each workflow uses these to start, then runs `just` recipes.
 | `setup-podman` | On a GitHub-hosted Ubuntu runner only, readies its rootless podman: allows user namespaces, and writes `~/.config/containers/containers.conf` for cgroupfs and a file event log |
 
 The actions other than `checkout` and `setup-just` run recipes of [just/shared.just](just/shared.just) in the
-caller's workspace, always with the `just` that `setup-just` installs. An action's inputs reach its recipe as
+caller's workspace, always with the `just` that `setup-just` installs, which then stays first on the PATH for the later steps. An action's inputs reach its recipe as
 environment variables, never written into the command line.
 
 ```yaml
