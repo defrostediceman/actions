@@ -79,7 +79,8 @@ release-recheck dir:
     echo "release-recheck: $(wc -l <<<"$names") files unchanged"
 
 # Writes SHA256SUMS of every file in DIR, once the RPMs are signed: signing changes them. SUMS is what
-# release-hash gave, from before.
+# release-hash gave, from before. This comes before anything of the release is made public, so an RPM
+# the published key did not sign is refused here, but with RELEASE_UNSIGNED=1 or RELEASE_SIGN_TEST=1.
 [group('release')]
 [positional-arguments]
 release-sums dir:
@@ -90,12 +91,13 @@ release-sums dir:
     names=$(files)
     if grep -E '^SHA256SUMS$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-sums: there already" >&2; exit 1; fi
     mapfile -t names <<<"$names"
-    # a file of the build's that holds the sum a file had before it was signed, in whatever format,
-    # would be published wrong
+    # a file of the build's that holds the SHA-256 sum a file had before it was signed, however it is
+    # laid out, would be published wrong
     while read -r sum name; do
         [[ -f "$name" && "$(sha256sum < "$name")" != "$sum "* ]] || continue
         if grep -laiF -- "$sum" "${names[@]}" >&2; then echo "release-sums: that holds the sum $name had before it was signed: leave the RPMs out of it" >&2; exit 1; fi
     done <<<"${SUMS:?}"
+    if [[ "${RELEASE_UNSIGNED:-}" != 1 && "${RELEASE_SIGN_TEST:-}" != 1 && "${names[*]}" == *.rpm* ]]; then "${just[@]}" rpm-verify "$PWD"; fi
     sha256sum -- "${names[@]}" > SHA256SUMS
     cat SHA256SUMS
 
@@ -130,8 +132,6 @@ release-sign dir:
     GITHUB_OUTPUT= RELEASE_UNSIGNED=1 "${just[@]}" release-files "$dir"
     cd -- "$dir"
     names=$(files)
-    # nor one whose RPMs the shared key did not sign, whatever step was to see to it
-    if [[ "$test" != 1 ]] && grep -q '\.rpm$' <<<"$names"; then "${just[@]}" rpm-verify "$dir"; fi
     mapfile -t names <<<"$names"
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
@@ -344,6 +344,6 @@ release-dry-run dir:
     export SUMS
     "${just[@]}" release-recheck "$work/release"
     if compgen -G "$work/release/*.rpm" >/dev/null; then RPM_SIGN_TEST=1 "${just[@]}" rpm-sign "$work/release"; fi
-    "${just[@]}" release-sums "$work/release"
+    RELEASE_SIGN_TEST=1 "${just[@]}" release-sums "$work/release"
     RELEASE_SIGN_TEST=1 "${just[@]}" release-sign "$work/release"
     echo "release-dry-run: $(ls "$work/release" | wc -l) files, signed as a release's would be but its provenance"

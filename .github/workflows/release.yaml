@@ -151,6 +151,7 @@ jobs:
         with:
           step: sums
           dir: release
+          unsigned: ${{ github.event.repository.private }}
           sums: ${{ needs.build.outputs.sums }}
       - id: attest
         if: ${{ !github.event.repository.private }}

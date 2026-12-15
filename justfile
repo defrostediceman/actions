@@ -420,7 +420,7 @@ test-release-files:
     rm -rf "$t/d"; mkdir "$t/d"; refuses "is empty" shared release-hash "$t/d"
 
     # sums of the build's own, which signing an RPM makes wrong, in any format
-    sums() { ( cd "$t/d" && SUMS=$(sha256sum -- *) && echo signed >> tool-1.0-rc.1-1.x86_64.rpm && export SUMS && "${just[@]}" release-sums "$t/d" ); }
+    sums() { ( cd "$t/d" && SUMS=$(sha256sum -- *) && echo signed >> tool-1.0-rc.1-1.x86_64.rpm && export SUMS && RELEASE_SIGN_TEST=1 "${just[@]}" release-sums "$t/d" ); }
     for format in 'sha256sum *' 'sha256sum --tag *' 'sha256sum * | tr a-f A-F' 'sha256sum *.rpm | cut -d" " -f1' 'sha256sum * | sed "s/$/\r/"'; do
         fresh; ( cd "$t/d" && eval "$format" > "$t/own" ); cp "$t/own" "$t/d/own.txt"
         refuses "holds the sum tool-1.0-rc.1-1.x86_64.rpm had before" sums
@@ -428,7 +428,7 @@ test-release-files:
     fresh; ( cd "$t/d" && sha256sum tool-linux-amd64 > own.txt ); sums >/dev/null
     is "the sums of what is signed" "$(cd "$t/d" && sha256sum -c --quiet SHA256SUMS && wc -l < SHA256SUMS)" 3
 
-    unsigned() { SUMS=$(cd "$t/d" && sha256sum -- *) "${just[@]}" release-sums "$t/d"; }
+    unsigned() { SUMS=$(cd "$t/d" && sha256sum -- *) RELEASE_UNSIGNED=1 "${just[@]}" release-sums "$t/d"; }
 
     # signed
     test=(env RELEASE_SIGN_TEST=1 "${just[@]}")
@@ -470,10 +470,14 @@ test-release-files:
     fresh; unsigned >/dev/null; : > "$t/output"; "${keyless[@]}" release-sign "$t/d"
     # the last it gave: a job's output is the last of its name
     final=$(awk '/^sums<</ {s = ""; on = 1; next} /^END_OF_SUMS$/ {on = 0} on {s = s $0 "\n"} END {printf "%s", s}' "$t/output")
-    grep -qF "$t/d:/rpms:ro" "$t/rpm.log" || die "the RPMs' own signatures were not looked at"
-    cp -r "$t/d" "$t/norpm"; rm "$t/norpm/"*.sigstore.json; cp "$t/cosign.log" "$t/kept"; : > "$t/cosign.log"; touch "$t/unsigned"
-    refuses "not signed by the published key" "${keyless[@]}" release-sign "$t/norpm"; rm "$t/unsigned"
-    is "signed, with an RPM that is not" "$(< "$t/cosign.log")" ""; mv "$t/kept" "$t/cosign.log"
+    # before any of it is public, the RPMs' own signatures
+    cp -r "$t/d" "$t/rpms"; rm "$t/rpms/SHA256SUMS" "$t/rpms/"*.sigstore.json
+    SUMS=$(cd "$t/rpms" && sha256sum -- *) "${keyless[@]}" release-sums "$t/rpms" >/dev/null
+    grep -qF "$t/rpms:/rpms:ro" "$t/rpm.log" || die "the RPMs' own signatures were not looked at"
+    rm "$t/rpms/SHA256SUMS"; touch "$t/unsigned"
+    refuses "not signed by the published key" env SUMS="$(cd "$t/rpms" && sha256sum -- *)" "${keyless[@]}" release-sums "$t/rpms"
+    [[ ! -e "$t/rpms/SHA256SUMS" ]] || die "sums of an RPM that is not signed"
+    rm "$t/unsigned"
     grep -qx ACTIONS_ID_TOKEN_REQUEST_TOKEN "$t/podman" || die "cosign is not given the job's identity"
     pins='--certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/w/a/.github/workflows/release.yaml@refs/heads/main --certificate-github-workflow-repository o/r --certificate-github-workflow-ref refs/tags/v1.1.0'
     for f in SHA256SUMS tool-1.0-rc.1-1.x86_64.rpm tool-linux-amd64; do
@@ -666,12 +670,13 @@ test-release-workflow:
         sign: {attestations: "write", "id-token": "write"}, draft: {contents: "write"}, promote: {contents: "write"}}'
     holds "only sign has the release environment" "$release" '[.jobs | to_entries[] | select(.value.environment) | [.key, .value.environment]] == [["sign", "release"]]'
     holds "no secret named but sign's key" "$release" '[paths(strings) as $p | select(getpath($p) | test("secrets")) | [$p, getpath($p)]] == [[["jobs", "sign", "steps", 2, "with", "key"], "${{{{ secrets.RPM_SIGNING_KEY }}"]]'
+    holds "podman is readied for the steps that use it" "$step" '.runs.steps[0].if == "inputs.step == '"'"'sums'"'"' || inputs.step == '"'"'sign'"'"' || inputs.step == '"'"'dry-run'"'"'"'
     holds "which steps may be left out, & when" "$release" '(.jobs | map_values([.steps[].if])) == {
         verify: [null, null, null], check: [null, "inputs.lint", null, null, null], build: [null, null, null, null, null, null],
         sign: [null, null, "${{{{ !github.event.repository.private && hashFiles('"'"'release/*.rpm'"'"') != '"'"''"'"' }}", null,
             "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", null, null],
         draft: [null, null, null], promote: [null]}'
-    holds "unsigned is for a private repository" "$release" '[.jobs[].steps[].with.unsigned // empty] == ["${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}"]'
+    holds "unsigned is for a private repository" "$release" '[.jobs[].steps[].with.unsigned // empty] == ["${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}"]'
     holds "no checkout keeps a token" "$release" '[.jobs[].steps[] | select((.uses // "") | test("checkout")) | .with] | length == 4 and all(. == {"fetch-depth": 0})'
     holds "no environment variables but the jobs' steps'" "$release" '.env == null and ([.jobs[].env // empty] == [])'
     holds "RPMs are signed with the real key" "$release" '[.jobs.sign.steps[2].with] == [{dir: "release", key: "${{{{ secrets.RPM_SIGNING_KEY }}"}]'

@@ -32,7 +32,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - if: inputs.step == 'sign' || inputs.step == 'dry-run'
+    - if: inputs.step == 'sums' || inputs.step == 'sign' || inputs.step == 'dry-run'
       shell: bash
       run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman'
     - id: run
