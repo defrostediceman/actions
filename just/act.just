@@ -4,7 +4,8 @@ act_version := "v0.2.99"
 # or a job id) of WORKFLOW for EVENT (pull_request against origin/main, or push). It runs a clean
 # clone with the tracked edits, so what is committed & changed is tested and untracked files are
 # not, with a throwaway HOME and no secrets. Cross-job artifacts stay in the run's directory.
-# ACTIONS=<path> runs a local copy of defrostediceman/actions in place of its main.
+# ACTIONS=<path> runs a local copy of defrostediceman/actions in place of its main. sudo fails in
+# the steps, unless ACT_ALLOW_SUDO=1.
 [group('act')]
 [positional-arguments]
 act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
@@ -60,13 +61,16 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     printf 'act: %s of %s for %s, at %.10s with tracked edits, against origin/main %.10s\n' \
         "$job" "$workflow" "$event" "$head" "$base"
     mkdir "$work/home" "$work/artifacts" "$work/bin"
-    # steps run on this host: one that would change it as root stops here, not on the host
-    cat > "$work/bin/sudo" <<'SHIM'
-    #!/bin/sh
-    echo "act: sudo $* would change this host: gate that step with if: \${{{{ !env.ACT }}" >&2
-    exit 1
-    SHIM
-    chmod +x "$work/bin/sudo"
+    # steps run on this host: one that would change it as root stops here, not on the host, unless
+    # ACT_ALLOW_SUDO=1 says the steps that use sudo were meant to, such as building a test VM's disk
+    if [[ "${ACT_ALLOW_SUDO:-}" == 1 ]]; then
+        echo "act: ACT_ALLOW_SUDO=1: steps may use sudo on this host" >&2
+    else
+        printf '%s\n' '#!/bin/sh' \
+            'echo "act: sudo $* would change this host: gate that step with if: \${{{{ !env.ACT }}" >&2' \
+            'exit 1' > "$work/bin/sudo"
+        chmod +x "$work/bin/sudo"
+    fi
     # every job runs on this host's architecture, whatever its label says
     if grep -Eq 'ubuntu-[0-9.]+-arm' "$workflow" && [[ "$arch" != arm64 ]]; then
         echo "act: warning: the arm jobs run on this x86_64 host, so they prove nothing about arm" >&2
