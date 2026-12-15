@@ -107,9 +107,10 @@ release-tag:
         echo "release-tag: started $workflow on $tag"
         exit 0
     fi
-    # an older push run again: its commits are in a later release, which its version would come after
-    later=$(git tag --contains HEAD | finals | sed -n 1p)
-    [[ -z "$later" ]] || { echo "release-tag: already released in $later"; exit 0; }
+    # an older push run again: its commits are in a later release of main, which its version would
+    # come after
+    later=$(git tag --contains HEAD --merged refs/remotes/origin/main | finals | sed -n 1p)
+    [[ -z "$later" ]] || { echo "release-tag: already in $later"; exit 0; }
     tag=$("${just[@]}" release-next)
     [[ -n "$tag" ]] || { echo "release-tag: nothing to release"; exit 0; }
     object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" -f message="$tag" -f object="$head" -f type=commit --jq .sha)

@@ -314,6 +314,7 @@ test-release-tag:
     started() { grep -c '^workflow run' "$t/calls" || true; }
     tag() {
         : > "$t/calls"; : > "$t/output"
+        git -C "$t/repo" update-ref refs/remotes/origin/main main
         GITHUB_REF=refs/heads/main GITHUB_SHA=$(git -C "$t/repo" rev-parse HEAD) WORKFLOW=${1-release.yaml} shared release-tag
     }
     next v1.2.3 'feat: a' >/dev/null
@@ -339,6 +340,10 @@ test-release-tag:
     is "an older push run again: output" "$(< "$t/output")" ""
     git -C "$t/repo" checkout -q main
     commit 'fix: d'
+    # a higher release on a branch that is not main's counts for nothing
+    git -C "$t/repo" checkout -q -b other; commit 'feat: e'; git -C "$t/repo" tag -a -m v5.0.0 v5.0.0
+    git -C "$t/repo" checkout -q main; tag ""; is "a release on another branch" "$(< "$t/output")" tag=v1.3.2
+    git -C "$t/repo" tag -d v5.0.0 v1.3.2 >/dev/null
     refuses "only main is released" env GITHUB_REF=refs/heads/x GITHUB_SHA=x {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
     refuses "is checked out, not the" env GITHUB_REF=refs/heads/main GITHUB_SHA=x {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
     refuses "there is no .github/workflows/release.yml here" env GITHUB_REF=refs/heads/main WORKFLOW=release.yml {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
