@@ -140,6 +140,10 @@ draft must keep exactly its files: promote.yaml refuses any other.
       sums: ${{ needs.release.outputs.sums }}
 ```
 
+promote.yaml compares the draft with what was signed only at the end. A job that makes something else of a draft's file
+& signs or publishes that, such as a container image, must check the file first, with the `gh attestation verify`
+command above: anything with write access to the repository could have changed the draft since.
+
 ## Running CI locally with act
 
 `just act [JOB] [WORKFLOW] [EVENT]` runs a repository's workflow under [act](https://github.com/nektos/act),
