@@ -22,6 +22,12 @@ inputs:
   version-id:
     description: The os-release VERSION_ID those hosts must have; needed unless id is _any
     default: ""
+  reload-manager:
+    description: "true: systemd reloads its units after merging it, for an image with units of its own (systemd 256 or later)"
+    default: "false"
+  restart-units:
+    description: Units of the image's, separated by spaces, restarted after that reload; needs reload-manager
+    default: ""
   out:
     description: The directory the image is written to
     default: dist
@@ -43,6 +49,8 @@ runs:
         SYSEXT_ARCH: ${{ inputs.arch }}
         SYSEXT_ID: ${{ inputs.id }}
         SYSEXT_VERSION_ID: ${{ inputs.version-id }}
+        SYSEXT_RELOAD_MANAGER: ${{ inputs.reload-manager == 'true' && '1' || '' }}
+        SYSEXT_RESTART_UNITS: ${{ inputs.restart-units }}
       run: |
         "$GITHUB_ACTION_PATH/../run.sh" setup-podman
         "$GITHUB_ACTION_PATH/../run.sh" sysext "$OUT"

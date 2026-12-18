@@ -185,6 +185,25 @@ test-sysext:
         grep -aq "^usr/share/sysext-test/data R " <<<"$listing"
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=fedora\nVERSION_ID=45\nSYSEXT_SCOPE=system'\'' ]]'
 
+    # units of its own, which systemd loads after the merge & restarts
+    install -D -m 0644 /dev/null "$dir/units/usr/lib/systemd/system/sysext-test.service"
+    install -D -m 0644 /dev/null "$dir/units/usr/lib/systemd/system/sysext-test-at@.service"
+    rm -f "$dir/out/sysext-test-1.0.raw"
+    sysext SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS="sysext-test.service  sysext-test-at@one.service"
+    inspect '
+        [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system\nEXTENSION_RELOAD_MANAGER=1\nEXTENSION_RESTART_UNITS=sysext-test.service sysext-test-at@one.service'\'' ]]'
+    rm -f "$dir/out/sysext-test-1.0.raw"
+    sysext SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1
+    inspect '
+        [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system\nEXTENSION_RELOAD_MANAGER=1'\'' ]]'
+    refuses "needs SYSEXT_RELOAD_MANAGER=1" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test.service
+    refuses "SYSEXT_RELOAD_MANAGER is 1 or empty" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=yes
+    for u in 'x;id.service' sysext-test sysext-test-at@.service ../x.service 'a$(id).service'; do
+        refuses "is no unit name" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS="$u"
+    done
+    refuses "the image has no /usr/lib/systemd/system/other.service" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS=other.service
+    refuses "the image has no /usr/lib/systemd/system/other@.service" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS=other@x.service
+
     # what would not merge, or merge nowhere
     just test-rpm-build "$dir/empty"
     refuses "neither /usr nor /opt" SYSEXT_RPMS="$dir/empty"

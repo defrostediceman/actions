@@ -28,7 +28,11 @@ _sysext-image:
 #
 # SYSEXT_NAME and SYSEXT_VERSION name it. SYSEXT_ARCH (x86-64, arm64, or empty for any) and
 # SYSEXT_ID (_any by default, for any distribution) with SYSEXT_VERSION_ID (needed unless _any)
-# say which hosts merge it. The image is then checked: only usr/ and opt/, every path labelled,
+# say which hosts merge it. SYSEXT_RELOAD_MANAGER=1 has systemd reload its units after merging
+# it, as an image with units of its own needs: one wanted at boot is otherwise not started, as the
+# merge comes after the boot's units are loaded. SYSEXT_RESTART_UNITS, unit names separated by
+# spaces, are then restarted, each a unit the image holds. Both need systemd 256 or later on the
+# host; an older one ignores them. The image is then checked: only usr/ and opt/, every path labelled,
 # the extension-release as written. The action readies podman first, so it runs only where
 # setup-podman does.
 [group('sysext')]
@@ -46,6 +50,16 @@ sysext out:
     [[ $version_id =~ ^[A-Za-z0-9._~-]*$ ]] || fail "SYSEXT_VERSION_ID is not an os-release VERSION_ID: '$version_id'"
     [[ $id == _any || -n $version_id ]] || fail "SYSEXT_ID=$id needs SYSEXT_VERSION_ID, or the image merges on no host"
     [[ $id != _any || -z $version_id ]] || fail "SYSEXT_VERSION_ID means nothing with SYSEXT_ID=_any"
+    reload=${SYSEXT_RELOAD_MANAGER:-}
+    [[ $reload =~ ^1?$ ]] || fail "SYSEXT_RELOAD_MANAGER is 1 or empty, not '$reload'"
+    set -f
+    read -ra restart <<< "${SYSEXT_RESTART_UNITS:-}"
+    set +f
+    for u in "${restart[@]}"; do
+        [[ $u =~ ^[A-Za-z0-9:_.@-]+\.(service|socket|timer|path|target)$ && $u != *@.* ]] \
+            || fail "SYSEXT_RESTART_UNITS: '$u' is no unit name, such as foo.service or foo@bar.service"
+    done
+    (( ${#restart[@]} == 0 )) || [[ $reload == 1 ]] || fail "SYSEXT_RESTART_UNITS needs SYSEXT_RELOAD_MANAGER=1: systemd would not know the units"
     if [[ -n ${SYSEXT_TREE:-} && -n ${SYSEXT_RPMS:-} ]] || [[ -z ${SYSEXT_TREE:-} && -z ${SYSEXT_RPMS:-} ]]; then
         fail "give SYSEXT_TREE or SYSEXT_RPMS, not both or neither"
     fi
@@ -87,6 +101,7 @@ sysext out:
     # label=disable, not :z, which would relabel the caller's files
     podman run --rm --security-opt label=disable "${mounts[@]}" \
         -e NAME="$name" -e FILE="$file" -e ARCH="$arch" -e ID="$id" -e VERSION_ID="$version_id" -e EPOCH="$epoch" \
+        -e RELOAD="$reload" -e RESTART="${restart[*]}" \
         "$image" bash -euo pipefail -c '
         fail() { echo "sysext: $*" >&2; exit 1; }
         root=$(mktemp -d)
@@ -134,7 +149,16 @@ sysext out:
             [[ -z $VERSION_ID ]] || echo "VERSION_ID=$VERSION_ID"
             [[ -z $ARCH ]] || echo "ARCHITECTURE=$ARCH"
             echo "SYSEXT_SCOPE=system"
+            [[ -z $RELOAD ]] || echo "EXTENSION_RELOAD_MANAGER=1"
+            [[ -z $RESTART ]] || echo "EXTENSION_RESTART_UNITS=$RESTART"
         } > "$root/$release"
+        # a unit to restart is one the image brings, or a template it instantiates
+        for u in $RESTART; do
+            t=$u
+            [[ $u != *@*.* ]] || t=${u%%@*}@.${u##*.}
+            [[ -f $root/usr/lib/systemd/system/$t || -f $root/usr/lib/systemd/system/$u ]] \
+                || fail "EXTENSION_RESTART_UNITS: the image has no /usr/lib/systemd/system/$t"
+        done
         chmod 0644 "$root/$release"
         # the labels the targeted policy gives each path on a host
         tops=()
