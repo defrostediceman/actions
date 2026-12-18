@@ -156,6 +156,8 @@ test-sysext:
     inspect '
         listing=$(unsquashfs -pf /dev/stdout /out/sysext-test-1.0.raw)
         grep -aqx "usr/bin/sysext-test-hello x security.selinux=system_u:object_r:bin_t:s0" <<<"$listing"
+        # the root, which mounts as unlabeled_t without one
+        grep -aqx "/ x security.selinux=system_u:object_r:root_t:s0" <<<"$listing"
         grep -aqx "usr/bin/sysext-test-zz-hard L usr/bin/sysext-test-hello" <<<"$listing"
         grep -aqx "usr/lib/extension-release.d/extension-release.sysext-test x user.extension-release.strict=false" <<<"$listing"
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system'\'' ]]
