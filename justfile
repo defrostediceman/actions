@@ -206,6 +206,9 @@ test-sysext:
     printf '%s' "$unit" > "$u/sysext-test-pre-fix.service"
     mkdir "$u/sysext-test-pre-.service.d"
     printf '[Unit]\nAfter=basic.target\n' > "$u/sysext-test-pre-.service.d/late.conf"
+    printf '%s' "$unit" > "$u/insttest-a@.service"
+    mkdir "$u/insttest-@one.service.d"
+    printf '[Unit]\nAfter=basic.target\n' > "$u/insttest-@one.service.d/late.conf"
     printf '%s' "$unit" > "$u/shadowtest-x.service"
     mkdir "$u/shadowtest-x.service.d" "$u/shadowtest-.service.d"
     printf '[Unit]\nAfter=basic.target\n' > "$u/shadowtest-.service.d/same.conf"
@@ -225,6 +228,8 @@ test-sysext:
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system\nEXTENSION_RESTART_UNITS=sysext-test.service'\'' ]]'
     refuses "is ordered after sysinit.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-reset.service
     refuses "is ordered after basic.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-pre-fix.service
+    refuses "is ordered after basic.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=insttest-a@one.service
+    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=insttest-a@two.service >/dev/null
     sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS="shadowtest-x.service sysext-test-comment.service" >/dev/null
     refuses "sysext-test-late.service needs DefaultDependencies=no" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-late.service
     refuses "is ordered after nftables.service, which is not in the image" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-host.service

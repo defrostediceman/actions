@@ -176,7 +176,13 @@ sysext out:
             [[ $u != *@*.* ]] || stem=${u%%@*}
             local dirs=("$sys/$u.d")
             [[ $u != *@*.* ]] || dirs+=("$sys/$stem@.$type.d")
-            while [[ $stem == *-* ]]; do stem=${stem%-*}; dirs+=("$sys/$stem-.$type.d"); done
+            local inst=
+            [[ $u != *@*.* ]] || { inst=${u#*@}; inst=${inst%.*}; }
+            while [[ $stem == *-* ]]; do
+                stem=${stem%-*}
+                dirs+=("$sys/$stem-.$type.d")
+                [[ $u != *@*.* ]] || dirs+=("$sys/$stem-@$inst.$type.d" "$sys/$stem-@.$type.d")
+            done
             dirs+=("$sys/$type.d")
             local -A named=()
             local sorted=()
@@ -187,7 +193,7 @@ sysext out:
                 done
             done
             # by name (a name holds no "/")
-            (( ${#named[@]} == 0 )) || mapfile -t sorted < <(for d in "${!named[@]}"; do printf "%s/%s\n" "$d" "${named[$d]}"; done | sort -t / -k1,1 | cut -d / -f 2-)
+            (( ${#named[@]} == 0 )) || mapfile -t sorted < <(for d in "${!named[@]}"; do printf "%s/%s\n" "$d" "${named[$d]}"; done | LC_ALL=C sort -t / -k1,1 | cut -d / -f 2-)
             dd=yes after=()
             for f in "$main" "${sorted[@]}"; do
                 sect= joined=
