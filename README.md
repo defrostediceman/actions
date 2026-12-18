@@ -81,6 +81,7 @@ jobs:
       assets: release-assets
     secrets:
       RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+      SUMS_SIGNING_KEY: ${{ secrets.SUMS_SIGNING_KEY }}
 ```
 
 - `check` names the `just` recipes that must pass, on one line or several. `assets` names the one that writes the release's files, given the
@@ -94,8 +95,10 @@ jobs:
   and signs only files whose sums the build gave.
 - Every file, and `SHA256SUMS`, has a Sigstore bundle beside it, `<file>.sigstore.json`, and
   `<repository>-<tag>-provenance.sigstore.json` is their build provenance. RPMs are signed with [the shared key](#rpm-signing-key).
+- With `SUMS_SIGNING_KEY`, `SHA256SUMS` is also signed by [the sums key](#sums-signing-key) as `SHA256SUMS.gpg`, a
+  detached OpenPGP signature, which systemd-sysupdate's `Verify=yes` checks. It has a Sigstore bundle as the rest.
 - The repository needs an environment `release`, for `v*` tags only, with the secret `RPM_SIGNING_KEY` if it releases
-  RPMs. The workflow must be called at `@main`: the signatures name it, and any other ref fails
+  RPMs, and `SUMS_SIGNING_KEY` if its `SHA256SUMS` is for systemd-sysupdate. The workflow must be called at `@main`: the signatures name it, and any other ref fails
   before anything is built. So does a tag that is published already.
 - `promote: false` leaves the draft, for jobs of the caller's that [try it first](#trying-a-draft-first).
 - A prerelease, such as `v1.2.0-rc.1`, is tagged by hand, and is never the latest. A private repository's release has
@@ -195,6 +198,22 @@ commitlint from="origin/main" to="HEAD":
     set -euo pipefail
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     FROM=$1 TO=$2 exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . lint
+```
+
+## Sums signing key
+
+[SUMS-GPG-KEY-defrostediceman](SUMS-GPG-KEY-defrostediceman) is the public half of the key that signs a release's
+`SHA256SUMS` as `SHA256SUMS.gpg`: an Ed25519 OpenPGP key, which the GnuPG of systemd-sysupdate and importctl checks,
+as it checks no post-quantum key. Fingerprint `8C6B7F56D40A521D14B12B90A119E03F2C621DB5`. The `SUMS_SIGNING_KEY` of
+each repository is its private half: any other is refused before anything is signed.
+
+For a host's systemd-sysupdate, check the fingerprint, then put it where systemd-pull looks:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/defrostediceman/actions/main/SUMS-GPG-KEY-defrostediceman -o sums-key.asc
+gpg --show-keys --with-colons sums-key.asc | awk -F: '/^fpr:/ {print $10; exit}'
+# 8C6B7F56D40A521D14B12B90A119E03F2C621DB5
+gpg --dearmor < sums-key.asc | sudo tee /etc/systemd/import-pubring.gpg >/dev/null
 ```
 
 ## RPM signing key

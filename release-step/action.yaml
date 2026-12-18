@@ -2,7 +2,7 @@ name: Release step
 description: Run one step of a release on a directory of files. For release.yaml & promote.yaml here, and a pull request's dry run.
 inputs:
   step:
-    description: start, hash, recheck, sums, sign, files, draft, promote or dry-run
+    description: start, hash, recheck, sums, sums-sign, sign, files, draft, promote or dry-run
     required: true
   dir:
     description: The directory of the release's files
@@ -22,6 +22,9 @@ inputs:
   unsigned:
     description: "true: the release has no signatures, as a private repository's"
     default: "false"
+  key:
+    description: "sums-sign: the private half of SUMS-GPG-KEY-defrostediceman, such as secrets.SUMS_SIGNING_KEY; empty for none"
+    default: ""
 outputs:
   sums:
     description: "hash, sign & files: the sums of the files"
@@ -32,7 +35,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - if: inputs.step == 'sums' || inputs.step == 'sign' || inputs.step == 'dry-run'
+    - if: inputs.step == 'sums' || inputs.step == 'sums-sign' || inputs.step == 'sign' || inputs.step == 'dry-run'
       shell: bash
       run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman'
     - id: run
@@ -46,9 +49,10 @@ runs:
         JOB: ${{ inputs.job }}
         WORKFLOW_REF: ${{ inputs.workflow-ref }}
         RELEASE_UNSIGNED: ${{ inputs.unsigned == 'true' && '1' || '' }}
+        SUMS_SIGNING_KEY: ${{ inputs.step == 'sums-sign' && inputs.key || '' }}
       run: |
         case "$STEP" in
             start|promote) "$GITHUB_ACTION_PATH/../run.sh" "release-$STEP" ;;
-            hash|recheck|sums|sign|files|draft|dry-run) "$GITHUB_ACTION_PATH/../run.sh" "release-$STEP" "$DIR" ;;
+            hash|recheck|sums|sums-sign|sign|files|draft|dry-run) "$GITHUB_ACTION_PATH/../run.sh" "release-$STEP" "$DIR" ;;
             *) echo "release-step: no step $STEP" >&2; exit 1 ;;
         esac
