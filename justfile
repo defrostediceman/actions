@@ -416,7 +416,7 @@ test-release-files:
     fresh; ln -s /etc/passwd "$t/d/link"; refuses "no plain file" shared release-hash "$t/d"
     fresh; mkdir "$t/d/sub"; refuses "no plain file" shared release-hash "$t/d"
     for name in "a b" "-rf" $'a\nb' '$(id)' .hidden 'a~b' a..b a. a:b 'a#b'; do fresh; touch -- "$t/d/$name"; refuses "no plain file" shared release-hash "$t/d"; done
-    for name in SHA256SUMS x.sigstore.json x-provenance; do fresh; touch "$t/d/$name"; refuses "signing writes these" shared release-hash "$t/d"; done
+    for name in SHA256SUMS SHA256SUMS.gpg x.sigstore.json x-provenance; do fresh; touch "$t/d/$name"; refuses "signing writes these" shared release-hash "$t/d"; done
     rm -rf "$t/d"; mkdir "$t/d"; refuses "is empty" shared release-hash "$t/d"
 
     # sums of the build's own, which signing an RPM makes wrong, in any format
@@ -645,7 +645,7 @@ test-release-dry-run:
     before=$(sha256sum "$d/built/"*)
     dry() { just --justfile just/shared.just release-dry-run "$d/built" 2>&1; }
     out=$(dry) || { echo "$out" >&2; exit 1; }
-    for said in "2 files unchanged" "1 RPMs signed" "3 files signed" "release-dry-run: 6 files"; do
+    for said in "2 files unchanged" "1 RPMs signed" "SHA256SUMS.gpg, by" "4 files signed" "release-dry-run: 8 files"; do
         grep -qF -- "$said" <<<"$out" || { echo "test-release-dry-run: not '$said': $out" >&2; exit 1; }
     done
     [[ "$(sha256sum "$d/built/"*)" == "$before" ]] || { echo "test-release-dry-run: it changed the build" >&2; exit 1; }
@@ -653,6 +653,41 @@ test-release-dry-run:
     if out=$(dry); then echo "test-release-dry-run: accepted sums of unsigned RPMs" >&2; exit 1; fi
     grep -qF "had before it was signed" <<<"$out" || { echo "test-release-dry-run: $out" >&2; exit 1; }
     echo "test-release-dry-run: ok"
+
+# Run in CI: SHA256SUMS.gpg is written only by the published key's private half, & checked as
+# systemd-pull checks it; with no key, there is none
+test-release-sums-sign:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' EXIT
+    unset ACT GITHUB_REF RELEASE_SIGN_TEST SUMS_SIGNING_KEY
+    sign() { just --justfile just/shared.just release-sums-sign "$t/d" 2>&1; }
+    die() { echo "test-release-sums-sign: $1" >&2; exit 1; }
+    refuses() {
+        local why=$1 out; shift
+        if out=$("$@" 2>&1); then die "accepted: $why"; fi
+        grep -qF -- "$why" <<<"$out" || die "refused, but not for '$why': $out"
+    }
+    fresh() { rm -rf "$t/d"; mkdir "$t/d"; echo one > "$t/d/tool"; (cd "$t/d" && sha256sum tool > SHA256SUMS); }
+    fresh; rm "$t/d/SHA256SUMS"; refuses "no SHA256SUMS" sign
+    fresh; out=$(sign); grep -qF "no SUMS_SIGNING_KEY" <<<"$out" || die "$out"
+    [[ ! -e "$t/d/SHA256SUMS.gpg" ]] || die "signed with no key"
+    # another key than the published one's
+    export GNUPGHOME=$t/gnupg
+    mkdir -m 700 "$GNUPGHOME"
+    gpg -q --batch --passphrase "" --quick-gen-key "not the published key" ed25519 sign 1d
+    other=$(gpg -q --batch --armor --export-secret-keys)
+    fresh; refuses "is not the key of SUMS-GPG-KEY-defrostediceman" env SUMS_SIGNING_KEY="$other" just --justfile just/shared.just release-sums-sign "$t/d"
+    [[ ! -e "$t/d/SHA256SUMS.gpg" ]] || die "signed with another key"
+    fresh; refuses "test signing refused" env GITHUB_REF=refs/tags/v1.0.0 RELEASE_SIGN_TEST=1 just --justfile just/shared.just release-sums-sign "$t/d"
+    fresh; RELEASE_SIGN_TEST=1 sign >/dev/null
+    [[ -s "$t/d/SHA256SUMS.gpg" ]] || die "no SHA256SUMS.gpg"
+    refuses "there already" env RELEASE_SIGN_TEST=1 just --justfile just/shared.just release-sums-sign "$t/d"
+    # a release's files are exactly these, SHA256SUMS.gpg signed as the rest
+    refuses "not exactly a release's files" env RELEASE_SIGN_TEST=1 GITHUB_OUTPUT= just --justfile just/shared.just release-files "$t/d"
+    RELEASE_UNSIGNED=1 GITHUB_OUTPUT= just --justfile just/shared.just release-files "$t/d" >/dev/null
+    echo "test-release-sums-sign: ok"
 
 # Run in CI: the release workflow keeps what makes it safe, which no run of it before a release would show
 test-release-workflow:
@@ -669,12 +704,12 @@ test-release-workflow:
         verify: {contents: "read"}, check: {contents: "read"}, build: {contents: "read"},
         sign: {attestations: "write", "id-token": "write"}, draft: {contents: "write"}, promote: {contents: "write"}}'
     holds "only sign has the release environment" "$release" '[.jobs | to_entries[] | select(.value.environment) | [.key, .value.environment]] == [["sign", "release"]]'
-    holds "no secret named but sign's key" "$release" '[paths(strings) as $p | select(getpath($p) | test("secrets")) | [$p, getpath($p)]] == [[["jobs", "sign", "steps", 2, "with", "key"], "${{{{ secrets.RPM_SIGNING_KEY }}"]]'
-    holds "podman is readied for the steps that use it" "$step" '.runs.steps[0].if == "inputs.step == '"'"'sums'"'"' || inputs.step == '"'"'sign'"'"' || inputs.step == '"'"'dry-run'"'"'"'
+    holds "no secret named but sign's key" "$release" '[paths(strings) as $p | select(getpath($p) | test("secrets")) | [$p, getpath($p)]] == [[["jobs", "sign", "steps", 2, "with", "key"], "${{{{ secrets.RPM_SIGNING_KEY }}"], [["jobs", "sign", "steps", 4, "with", "key"], "${{{{ secrets.SUMS_SIGNING_KEY }}"]]'
+    holds "podman is readied for the steps that use it" "$step" '.runs.steps[0].if == "inputs.step == '"'"'sums'"'"' || inputs.step == '"'"'sums-sign'"'"' || inputs.step == '"'"'sign'"'"' || inputs.step == '"'"'dry-run'"'"'"'
     holds "which steps may be left out, & when" "$release" '(.jobs | map_values([.steps[].if])) == {
         verify: [null, null, null], check: [null, "inputs.lint", null, null, null], build: [null, null, null, null, null, null],
         sign: [null, null, "${{{{ !github.event.repository.private && hashFiles('"'"'release/*.rpm'"'"') != '"'"''"'"' }}", null,
-            "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", null, null],
+            "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", null, null],
         draft: [null, null, null], promote: [null]}'
     holds "unsigned is for a private repository" "$release" '[.jobs[].steps[].with.unsigned // empty] == ["${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}"]'
     holds "no checkout keeps a token" "$release" '[.jobs[].steps[] | select((.uses // "") | test("checkout")) | .with] | length == 4 and all(. == {"fetch-depth": 0})'
@@ -687,7 +722,7 @@ test-release-workflow:
     holds "verify reads the tag, then the workflow called" "$release" "$steps"'.jobs.verify.steps | (.[1].uses == "defrostediceman/actions/verify-tag@main") and (.[2] | step("start") and .with.job == "${{{{ toJSON(job) }}" and .with["workflow-ref"] == "defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main")'
     holds "sign checks the build's sums first" "$release" "$steps"'.jobs.sign.steps | (.[0].uses | startswith("actions/download-artifact@")) and (.[1] | step("recheck") and .with.sums == "${{{{ needs.build.outputs.sums }}" and .if == null)'
     holds "sign signs as the workflow verify wants" "$release" "$steps"'[.jobs.verify.steps[], .jobs.sign.steps[] | .with["workflow-ref"] // empty] | length == 2 and .[0] == .[1]'
-    holds "RPMs, sums, provenance, signatures, in that order" "$release" '[.jobs.sign.steps[] | .with.step // (.uses | sub("@.*"; "") | sub(".*/"; ""))] == ["download-artifact", "recheck", "rpm-sign", "sums", "attest", "sign", "files", "upload-artifact"]'
+    holds "RPMs, sums, their OpenPGP signature, provenance, signatures, in that order" "$release" '[.jobs.sign.steps[] | .with.step // (.uses | sub("@.*"; "") | sub(".*/"; ""))] == ["download-artifact", "recheck", "rpm-sign", "sums", "sums-sign", "attest", "sign", "files", "upload-artifact"]'
     holds "draft & promote take what sign gave" "$release" "$steps"'[.jobs.draft.steps[], .jobs.promote.steps[] | select(step("draft") or step("promote")) | .with.sums] == ["${{{{ needs.sign.outputs.sums }}", "${{{{ needs.sign.outputs.sums }}"]'
     holds "the shared actions at main, & the others by their commit" "$release" '[.jobs[].steps[].uses // empty | select(test("^(defrostediceman/actions/[a-z-]+@main|actions/[a-z-]+@[0-9a-f]{40})$") | not)] == []'
     group=$(jq -c .jobs.draft.concurrency <<<"$release")

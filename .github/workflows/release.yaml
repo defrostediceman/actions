@@ -26,6 +26,9 @@ on:
       RPM_SIGNING_KEY:
         description: The key of the caller's release environment, if it releases RPMs. One not passed is empty.
         required: false
+      SUMS_SIGNING_KEY:
+        description: "The key of the caller's release environment that signs SHA256SUMS as SHA256SUMS.gpg, for systemd-sysupdate: the private half of SUMS-GPG-KEY-defrostediceman. One not passed is empty, & there is no SHA256SUMS.gpg."
+        required: false
     outputs:
       tag:
         description: The release's tag
@@ -125,7 +128,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # holds RPM_SIGNING_KEY, for v* tags only
+    # holds RPM_SIGNING_KEY & SUMS_SIGNING_KEY, for v* tags only
     environment: release
     permissions:
       attestations: write
@@ -153,6 +156,12 @@ jobs:
           dir: release
           unsigned: ${{ github.event.repository.private }}
           sums: ${{ needs.build.outputs.sums }}
+      - if: ${{ !github.event.repository.private }}
+        uses: defrostediceman/actions/release-step@main
+        with:
+          step: sums-sign
+          dir: release
+          key: ${{ secrets.SUMS_SIGNING_KEY }}
       - id: attest
         if: ${{ !github.event.repository.private }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

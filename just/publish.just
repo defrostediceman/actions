@@ -3,6 +3,9 @@
 # sums, SUMS, which are a job's output: no other job can change those, as it might the files.
 
 cosign_image := shell(_pin, source_directory() / "../Containerfile", "cosign")
+sums_key := source_directory() / "../SUMS-GPG-KEY-defrostediceman"
+# the check systemd-pull runs for systemd-sysupdate & importctl, with KEYRING the public key
+_sums_gpg_verify := 'gpg --no-options --no-default-keyring --no-auto-key-locate --no-auto-check-trustdb --batch --trust-model=always --homedir "$(mktemp -d)" --keyring="$KEYRING" --verify SHA256SUMS.gpg SHA256SUMS'
 
 # files: the names in the working directory, which must be plain files with plain names, & at least
 #   one. GitHub renames an asset with any other character, or two dots together or a dot at an end.
@@ -59,7 +62,9 @@ release-hash dir:
     cd -- "$1"
     names=$(files)
     # names that signing adds would pass for its own
-    if grep -E '^SHA256SUMS$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-hash: signing writes these, not the build" >&2; exit 1; fi
+    if grep -E '^SHA256SUMS(\.gpg)?$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-hash: signing writes these, not the build" >&2; exit 1; fi
+    # systemd-pull reads a file's own sums before SHA256SUMS, & fails on one SHA256SUMS.gpg does not cover
+    if grep -E '\.sha256(\.asc|\.gpg)?$' <<<"$names" >&2; then echo "release-hash: systemd-pull would take these for the sums of their files: SHA256SUMS has them" >&2; exit 1; fi
     mapfile -t names <<<"$names"
     give "${names[@]}"
 
@@ -89,7 +94,7 @@ release-sums dir:
     {{ _publish }}
     cd -- "$1"
     names=$(files)
-    if grep -E '^SHA256SUMS$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-sums: there already" >&2; exit 1; fi
+    if grep -E '^SHA256SUMS(\.gpg)?$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-sums: there already" >&2; exit 1; fi
     mapfile -t names <<<"$names"
     # a file of the build's that holds the SHA-256 sum a file had before it was signed, however it is
     # laid out, would be published wrong
@@ -100,6 +105,62 @@ release-sums dir:
     if [[ "${RELEASE_UNSIGNED:-}" != 1 && "${RELEASE_SIGN_TEST:-}" != 1 && "${names[*]}" == *.rpm* ]]; then "${just[@]}" rpm-verify "$PWD"; fi
     sha256sum -- "${names[@]}" > SHA256SUMS
     cat SHA256SUMS
+
+# Writes SHA256SUMS.gpg, a detached OpenPGP signature of DIR's SHA256SUMS by SUMS_SIGNING_KEY, the
+# Ed25519 key of the published SUMS-GPG-KEY-defrostediceman, for systemd-sysupdate & importctl, whose
+# GnuPG checks no post-quantum key. A key that is not its private half fails, and the signature is
+# checked as systemd-pull checks it. With no SUMS_SIGNING_KEY there is none, which a caller that
+# passes no key wants. RELEASE_SIGN_TEST=1 signs with a key made for the run instead, for dry runs &
+# act. After release-sums & before release-sign, which signs it with the rest.
+[group('release')]
+[positional-arguments]
+release-sums-sign dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(realpath -e -- "$1")
+    [[ "$dir" != *:* ]] || { echo "release-sums-sign: podman mounts no directory with a : in its name" >&2; exit 1; }
+    [[ -f "$dir/SHA256SUMS" ]] || { echo "release-sums-sign: no SHA256SUMS in $1: release-sums writes it" >&2; exit 1; }
+    [[ ! -e "$dir/SHA256SUMS.gpg" ]] || { echo "release-sums-sign: SHA256SUMS.gpg is there already" >&2; exit 1; }
+    test=false
+    if [[ "${RELEASE_SIGN_TEST:-}" == 1 ]]; then
+        # a release signed with a key made for the run could be checked by no one
+        if [[ "${GITHUB_REF:-}" == refs/tags/v* && "${ACT:-}" != true ]]; then
+            echo "release-sums-sign: test signing refused for the release of ${GITHUB_REF#refs/tags/}" >&2; exit 1
+        fi
+        echo "release-sums-sign: signing with a key made for the run: SHA256SUMS.gpg verifies with no published key" >&2
+        test=true
+    elif [[ -z "${SUMS_SIGNING_KEY:-}" ]]; then
+        echo "release-sums-sign: no SUMS_SIGNING_KEY, so no SHA256SUMS.gpg"
+        exit 0
+    fi
+    keys=$(mktemp -d)
+    trap 'rm -rf -- "$keys"' EXIT
+    if [[ $test == false ]]; then
+        (umask 077 && printf '%s\n' "$SUMS_SIGNING_KEY" > "$keys/private")
+        cp -- "{{ sums_key }}" "$keys/public"
+    fi
+    # label=disable, not :z, which would relabel the caller's files
+    podman run --rm --network=none --security-opt label=disable -e TEST="$test" -v "$dir:/release" -v "$keys:/keys" -w /release \
+        {{ fedora_image }} bash -euo pipefail -c '
+        command -v gpg >/dev/null || { echo "release-sums-sign: the image has no gpg" >&2; exit 1; }
+        export GNUPGHOME=$(mktemp -d)
+        if [[ $TEST == true ]]; then
+            gpg -q --batch --passphrase "" --quick-gen-key "release-sums-sign test" ed25519 sign 1d
+            gpg -q --batch --armor --export-secret-keys > /keys/private
+            gpg -q --batch --armor --export > /keys/public
+            rm -rf "$GNUPGHOME"; GNUPGHOME=$(mktemp -d)
+        fi
+        fingerprints() { gpg --batch --with-colons --show-keys "$1" 2>/dev/null | awk -F: "/^fpr:/ {print \$10; exit}"; }
+        want=$(fingerprints /keys/public)
+        [[ -n $want ]] || { echo "release-sums-sign: the public key is no OpenPGP key" >&2; exit 1; }
+        [[ $(fingerprints /keys/private) == "$want" ]] \
+            || { echo "release-sums-sign: SUMS_SIGNING_KEY is not the key of SUMS-GPG-KEY-defrostediceman" >&2; exit 1; }
+        gpg -q --batch --import /keys/private
+        gpg -q --batch --local-user "$want!" --detach-sign --output SHA256SUMS.gpg SHA256SUMS
+        gpg -q --batch --dearmor < /keys/public > /keys/pubring.gpg
+        KEYRING=/keys/pubring.gpg
+        {{ _sums_gpg_verify }} 2>/dev/null || { echo "release-sums-sign: SHA256SUMS.gpg does not verify as systemd-pull checks it" >&2; exit 1; }
+        echo "release-sums-sign: SHA256SUMS.gpg, by $want"'
 
 # Signs each file in DIR, SHA256SUMS too, with the identity of WORKFLOW_REF, the reusable workflow
 # this runs in, puts PROVENANCE, the bundle of actions/attest, beside them, & checks it all with
@@ -189,11 +250,22 @@ release-verify dir:
     provenance=${GITHUB_REPOSITORY#*/}-$tag-provenance.sigstore.json
     listed=$(names < SHA256SUMS)
     cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS
+    gpg=""
+    if [[ -f SHA256SUMS.gpg ]]; then
+        cosign verify-blob --bundle SHA256SUMS.gpg.sigstore.json SHA256SUMS.gpg
+        # with the GnuPG of the pinned Fedora, as sums-sign checked it, not the runner's
+        podman run --rm --network=none --security-opt label=disable -v "$dir:/release:ro" -v "{{ sums_key }}:/key:ro" -w /release \
+            {{ fedora_image }} bash -euo pipefail -c '
+            gpg -q --batch --homedir "$(mktemp -d)" --dearmor < /key > /tmp/pubring.gpg
+            KEYRING=/tmp/pubring.gpg
+            {{ _sums_gpg_verify }}' > "$work/log" 2>&1 || { echo "release-verify: SHA256SUMS.gpg: $(cat "$work/log")" >&2; exit 1; }
+        gpg=", & SHA256SUMS by SUMS-GPG-KEY-defrostediceman"
+    fi
     while IFS= read -r f; do
         cosign verify-blob --bundle "$f.sigstore.json" "$f"
         cosign verify-blob-attestation --type slsaprovenance1 --bundle "$provenance" "$f"
     done <<<"$listed"
-    echo "release-verify: $tag: $(wc -l <<<"$listed") files, their sums & provenance are signed for $GITHUB_REPOSITORY by $WORKFLOW_REF"
+    echo "release-verify: $tag: $(wc -l <<<"$listed") files, their sums & provenance are signed for $GITHUB_REPOSITORY by $WORKFLOW_REF$gpg"
 
 # Fails unless DIR is a release: SHA256SUMS lists every file but the signatures, which are all there.
 # RELEASE_UNSIGNED=1, for a private repository, wants no signature at all. The sums of all it holds,
@@ -208,6 +280,8 @@ release-files dir:
     names=$(files)
     [[ -f SHA256SUMS ]] || { echo "release-files: no SHA256SUMS in $1: release-sums writes it" >&2; exit 1; }
     want=$(names < SHA256SUMS; echo SHA256SUMS)
+    # for sysupdate, when the caller has a key: signed by Sigstore as the rest
+    if [[ -f SHA256SUMS.gpg ]]; then want+=$'\n'SHA256SUMS.gpg; fi
     if [[ "${RELEASE_UNSIGNED:-}" != 1 ]]; then
         want+=$'\n'$(sed 's/$/.sigstore.json/' <<<"$want")
         # one & no more, which a test has none of
@@ -345,5 +419,6 @@ release-dry-run dir:
     "${just[@]}" release-recheck "$work/release"
     if compgen -G "$work/release/*.rpm" >/dev/null; then RPM_SIGN_TEST=1 "${just[@]}" rpm-sign "$work/release"; fi
     RELEASE_SIGN_TEST=1 "${just[@]}" release-sums "$work/release"
+    RELEASE_SIGN_TEST=1 "${just[@]}" release-sums-sign "$work/release"
     RELEASE_SIGN_TEST=1 "${just[@]}" release-sign "$work/release"
     echo "release-dry-run: $(ls "$work/release" | wc -l) files, signed as a release's would be but its provenance"

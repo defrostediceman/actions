@@ -71,6 +71,7 @@ jobs:
           dir: ${{ runner.temp }}/rpms
           test: true
       - run: just test-release-dry-run
+      - run: just test-release-sums-sign
       # the action, as a caller's pull requests use it
       - uses: ./release-step
         with:
