@@ -186,12 +186,22 @@ test-sysext:
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=fedora\nVERSION_ID=45\nSYSEXT_SCOPE=system'\'' ]]'
 
     # units of its own, which systemd loads after the merge & restarts
-    unit=$'[Unit]\nDefaultDependencies=no\nAfter=local-fs.target nftables.service\n'
-    mkdir -p "$dir/units/usr/lib/systemd/system"
-    printf '%s' "$unit" > "$dir/units/usr/lib/systemd/system/sysext-test.service"
-    printf '%s' "$unit" > "$dir/units/usr/lib/systemd/system/sysext-test-at@.service"
-    printf '%s' "${unit/DefaultDependencies=no/}" > "$dir/units/usr/lib/systemd/system/sysext-test-late.service"
-    printf '%s\nAfter=sysinit.target\n' "$unit" > "$dir/units/usr/lib/systemd/system/sysext-test-after.service"
+    unit=$'[Unit]\nDefaultDependencies=no\nAfter=local-fs.target sysext-test-dep.service\n'
+    u=$dir/units/usr/lib/systemd/system
+    mkdir -p "$u"
+    printf '%s' "$unit" > "$u/sysext-test.service"
+    printf '%s' "$unit" > "$u/sysext-test-at@.service"
+    printf '[Unit]\nDefaultDependencies=no\n' > "$u/sysext-test-dep.service"
+    printf '[Unit]\nAfter=local-fs.target\n' > "$u/sysext-test-late.service"
+    printf '[Unit]\nDefaultDependencies=no\nAfter=nftables.service\n' > "$u/sysext-test-host.service"
+    printf '[Unit]\nDefaultDependencies=no\nAfter=local-fs.target \\\n  sysinit.target\n' > "$u/sysext-test-cont.service"
+    printf '[Unit]\nDefaultDependencies=no\nDefaultDependencies=yes\n' > "$u/sysext-test-last.service"
+    printf '[Unit]\n[Service]\nDefaultDependencies=no\n' > "$u/sysext-test-sect.service"
+    printf '[Unit]\nDefaultDependencies=no\nAfter=sysext-test-late.service\n' > "$u/sysext-test-chain.service"
+    printf '%s' "$unit" > "$u/sysext-test-drop.service"
+    mkdir "$u/sysext-test-drop.service.d"
+    printf '[Unit]\nAfter=basic.target\n' > "$u/sysext-test-drop.service.d/late.conf"
+    printf '[Unit]\nDefaultDependencies=no\nAfter=sysinit.target\nAfter=\nAfter=local-fs.target\n' > "$u/sysext-test-reset.service"
     rm -f "$dir/out/sysext-test-1.0.raw"
     sysext SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS="sysext-test.service  sysext-test-at@one.service"
     inspect '
@@ -204,15 +214,21 @@ test-sysext:
     sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test.service
     inspect '
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system\nEXTENSION_RESTART_UNITS=sysext-test.service'\'' ]]'
-    refuses "needs DefaultDependencies=no" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-late.service
-    refuses "is ordered after sysinit.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-after.service
+    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-reset.service >/dev/null
+    refuses "sysext-test-late.service needs DefaultDependencies=no" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-late.service
+    refuses "is ordered after nftables.service, which is not in the image" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-host.service
+    refuses "is ordered after sysinit.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-cont.service
+    refuses "sysext-test-last.service needs DefaultDependencies=no" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-last.service
+    refuses "sysext-test-sect.service needs DefaultDependencies=no" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-sect.service
+    refuses "sysext-test-late.service (which sysext-test-chain.service is ordered after) needs" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-chain.service
+    refuses "is ordered after basic.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-drop.service
     refuses "on one line" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=$'sysext-test.service\nsysext-test-at@x.service'
     refuses "SYSEXT_RELOAD_MANAGER is 1 or empty" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=yes
     for u in 'x;id.service' sysext-test sysext-test-at@.service ../x.service 'a$(id).service'; do
         refuses "is no unit name" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS="$u"
     done
     refuses "the image has no /usr/lib/systemd/system/other.service" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS=other.service
-    refuses "the image has no /usr/lib/systemd/system/other@.service" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS=other@x.service
+    refuses "the image has no /usr/lib/systemd/system/other@x.service or other@.service" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS=other@x.service
 
     # what would not merge, or merge nowhere
     just test-rpm-build "$dir/empty"

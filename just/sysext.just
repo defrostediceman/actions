@@ -33,9 +33,10 @@ _sysext-image:
 # wanted at boot is not started, as the merge comes after the boot's units are queued. So
 # SYSEXT_RESTART_UNITS, unit names separated by spaces, are (re)started after each merge or refresh
 # and stopped when it is unmerged (systemd 262 or later; an older one ignores it). Each is a unit
-# the image holds, with DefaultDependencies=no and ordered after no unit of the boot's later stages:
-# the merge waits for each start, so one that waits for sysinit.target, which waits for the merge,
-# would hang the boot. The image is then checked: only usr/ and opt/, every path labelled,
+# the image holds, with DefaultDependencies=no and ordered after only local-fs.target,
+# local-fs-pre.target, systemd-remount-fs.service or units of the image that are the same: the merge
+# waits for each start, so one that waits for a unit that waits for sysinit.target, which waits for
+# the merge, hangs the boot. Drop-ins on the host can still order it later. The image is then checked: only usr/ and opt/, every path labelled,
 # the extension-release as written. The action readies podman first, so it runs only where
 # setup-podman does.
 [group('sysext')]
@@ -153,21 +154,69 @@ sysext out:
             [[ -z $RELOAD ]] || echo "EXTENSION_RELOAD_MANAGER=1"
             [[ -z $RESTART ]] || echo "EXTENSION_RESTART_UNITS=$RESTART"
         } > "$root/$release"
-        # a unit to restart is one the image brings, or a template it instantiates, which the
-        # merge can start at boot without waiting for the boot it is part of
-        for u in $RESTART; do
-            f=$root/usr/lib/systemd/system/$u
-            if [[ ! -f $f && $u == *@*.* ]]; then f=$root/usr/lib/systemd/system/${u%%@*}@.${u##*.}; fi
-            [[ -f $f && ! -L $f ]] || fail "EXTENSION_RESTART_UNITS: the image has no /usr/lib/systemd/system/${f##*/}"
-            grep -Eiq "^[[:space:]]*DefaultDependencies[[:space:]]*=[[:space:]]*(no|false|off|0)[[:space:]]*$" "$f" \
-                || fail "EXTENSION_RESTART_UNITS: ${f##*/} needs DefaultDependencies=no, or its start at boot waits for sysinit.target, which waits for the merge"
-            for a in $(sed -nE "s/^[[:space:]]*After[[:space:]]*=//p" "$f"); do
+        # a unit to restart is one the image brings, or a template it instantiates, which the merge
+        # can start at boot without waiting for the boot it is part of: DefaultDependencies=no, and
+        # ordered after only what comes before the merge, or units of the image that are the same.
+        # Read as systemd reads it: [Unit] only, continued lines joined, the last setting wins, an
+        # empty After= clears it, with the image drop-ins after the file, by name.
+        sys=$root/usr/lib/systemd/system
+        unitfile() {
+            local u=$1
+            if [[ -f $sys/$u && ! -L $sys/$u ]]; then echo "$sys/$u"; return; fi
+            [[ $u == *@*.* ]] && u=${u%%@*}@.${u##*.}
+            [[ -f $sys/$u && ! -L $sys/$u ]] || return 1
+            echo "$sys/$u"
+        }
+        readunit() {
+            local u=$1 f=$2 line joined key val sect d
+            local dirs=("$sys/${u##*.}.d")
+            [[ $u == *@*.* ]] && dirs+=("$sys/${u%%@*}@.${u##*.}.d")
+            dirs+=("$sys/$u.d")
+            local drops=()
+            for d in "${dirs[@]}"; do drops+=("$d"/*.conf); done
+            local sorted=()
+            # by the name of the drop-in, whichever directory it is in (a name holds no "/")
+            (( ${#drops[@]} == 0 )) || mapfile -t sorted < <(for d in "${drops[@]}"; do printf "%s/%s\n" "${d##*/}" "$d"; done | sort -s -t / -k1,1 | cut -d / -f 2-)
+            dd=yes after=()
+            for f in "$f" "${sorted[@]}"; do
+                sect= joined=
+                while IFS= read -r line || [[ -n $line ]]; do
+                    if [[ $line == *\\ ]]; then joined+="${line%\\} "; continue; fi
+                    line=$joined$line joined=
+                    line=${line#"${line%%[![:space:]]*}"}
+                    [[ -z $line || $line == [#\;]* ]] && continue
+                    if [[ $line == \[*\]* ]]; then sect=${line%%]*}]; continue; fi
+                    [[ $sect == "[Unit]" && $line == *=* ]] || continue
+                    key=${line%%=*} val=${line#*=}
+                    key=${key%"${key##*[![:space:]]}"}
+                    case $key in
+                        DefaultDependencies) dd=${val//[[:space:]]/} ;;
+                        After) if [[ -z ${val//[[:space:]]/} ]]; then after=(); else set -f; after+=($val); set +f; fi ;;
+                    esac
+                done < "$f"
+            done
+        }
+        declare -A seen=()
+        checkunit() {
+            local u=$1 why=$2 f a dd after
+            [[ -z ${seen[$u]:-} ]] || return 0
+            seen[$u]=1
+            local want=$u
+            [[ $u != *@*.* ]] || want="$u or ${u%%@*}@.${u##*.}"
+            f=$(unitfile "$u") || fail "EXTENSION_RESTART_UNITS: the image has no /usr/lib/systemd/system/$want$why"
+            readunit "$u" "$f"
+            [[ ${dd,,} =~ ^(no|n|false|f|off|0)$ ]] \
+                || fail "EXTENSION_RESTART_UNITS: $u$why needs DefaultDependencies=no, or its start at boot waits for sysinit.target, which waits for the merge"
+            for a in "${after[@]}"; do
                 case $a in
-                    sysinit.target|basic.target|sockets.target|timers.target|paths.target|network.target|network-online.target|multi-user.target|graphical.target|default.target|systemd-sysext.service)
-                        fail "EXTENSION_RESTART_UNITS: ${f##*/} is ordered after $a, which comes after the merge, so the boot would hang" ;;
+                    local-fs-pre.target|local-fs.target|systemd-remount-fs.service) ;;
+                    *) unitfile "$a" >/dev/null \
+                        || fail "EXTENSION_RESTART_UNITS: $u$why is ordered after $a, which is not in the image and may wait for the boot, which waits for the merge: the boot would hang"
+                       checkunit "$a" " (which $u is ordered after)" ;;
                 esac
             done
-        done
+        }
+        for u in $RESTART; do checkunit "$u" ""; done
         chmod 0644 "$root/$release"
         # the labels the targeted policy gives each path on a host
         tops=()
