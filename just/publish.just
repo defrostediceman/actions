@@ -63,6 +63,8 @@ release-hash dir:
     names=$(files)
     # names that signing adds would pass for its own
     if grep -E '^SHA256SUMS(\.gpg)?$|\.sigstore\.json$|-provenance$' <<<"$names" >&2; then echo "release-hash: signing writes these, not the build" >&2; exit 1; fi
+    # systemd-pull reads a file's own sums before SHA256SUMS, & fails on one SHA256SUMS.gpg does not cover
+    if grep -E '\.sha256(\.asc|\.gpg)?$' <<<"$names" >&2; then echo "release-hash: systemd-pull would take these for the sums of their files: SHA256SUMS has them" >&2; exit 1; fi
     mapfile -t names <<<"$names"
     give "${names[@]}"
 
@@ -116,6 +118,7 @@ release-sums-sign dir:
     #!/usr/bin/env bash
     set -euo pipefail
     dir=$(realpath -e -- "$1")
+    [[ "$dir" != *:* ]] || { echo "release-sums-sign: podman mounts no directory with a : in its name" >&2; exit 1; }
     [[ -f "$dir/SHA256SUMS" ]] || { echo "release-sums-sign: no SHA256SUMS in $1: release-sums writes it" >&2; exit 1; }
     [[ ! -e "$dir/SHA256SUMS.gpg" ]] || { echo "release-sums-sign: SHA256SUMS.gpg is there already" >&2; exit 1; }
     test=false
@@ -250,9 +253,12 @@ release-verify dir:
     gpg=""
     if [[ -f SHA256SUMS.gpg ]]; then
         cosign verify-blob --bundle SHA256SUMS.gpg.sigstore.json SHA256SUMS.gpg
-        gpg --batch -q --dearmor < "{{ sums_key }}" > "$work/pubring.gpg"
-        KEYRING=$work/pubring.gpg
-        {{ _sums_gpg_verify }} > "$work/log" 2>&1 || { echo "release-verify: SHA256SUMS.gpg: $(cat "$work/log")" >&2; exit 1; }
+        # with the GnuPG of the pinned Fedora, as sums-sign checked it, not the runner's
+        podman run --rm --network=none --security-opt label=disable -v "$dir:/release:ro" -v "{{ sums_key }}:/key:ro" -w /release \
+            {{ fedora_image }} bash -euo pipefail -c '
+            gpg -q --batch --homedir "$(mktemp -d)" --dearmor < /key > /tmp/pubring.gpg
+            KEYRING=/tmp/pubring.gpg
+            {{ _sums_gpg_verify }}' > "$work/log" 2>&1 || { echo "release-verify: SHA256SUMS.gpg: $(cat "$work/log")" >&2; exit 1; }
         gpg=", & SHA256SUMS by SUMS-GPG-KEY-defrostediceman"
     fi
     while IFS= read -r f; do

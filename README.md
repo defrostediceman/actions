@@ -213,8 +213,12 @@ For a host's systemd-sysupdate, check the fingerprint, then put it where systemd
 curl -fsSL https://raw.githubusercontent.com/defrostediceman/actions/main/SUMS-GPG-KEY-defrostediceman -o sums-key.asc
 gpg --show-keys --with-colons sums-key.asc | awk -F: '/^fpr:/ {print $10; exit}'
 # 8C6B7F56D40A521D14B12B90A119E03F2C621DB5
-gpg --dearmor < sums-key.asc | sudo tee /etc/systemd/import-pubring.gpg >/dev/null
+gpg --dearmor < sums-key.asc | sudo tee /etc/systemd/import-pubring.pgp >/dev/null
 ```
+
+systemd 262 reads `/etc/systemd/import-pubring.pgp` beside its own keyring. An older one takes
+`/etc/systemd/import-pubring.gpg`, the name some tools still look for, in place of its own: importctl then trusts this key
+alone.
 
 ## RPM signing key
 
