@@ -157,8 +157,8 @@ sysext out:
         # a unit to restart is one the image brings, or a template it instantiates, which the merge
         # can start at boot without waiting for the boot it is part of: DefaultDependencies=no, and
         # ordered after only what comes before the merge, or units of the image that are the same.
-        # Read as systemd reads it: [Unit] only, continued lines joined, the last setting wins, an
-        # empty After= clears it, with the image drop-ins after the file, by name.
+        # Read as systemd reads it: [Unit] only, continued lines joined, the last DefaultDependencies=
+        # wins and every After= adds (an empty one clears nothing), the image drop-ins after the file.
         sys=$root/usr/lib/systemd/system
         unitfile() {
             local u=$1
@@ -168,19 +168,32 @@ sysext out:
             echo "$sys/$u"
         }
         readunit() {
-            local u=$1 f=$2 line joined key val sect d
-            local dirs=("$sys/${u##*.}.d")
-            [[ $u == *@*.* ]] && dirs+=("$sys/${u%%@*}@.${u##*.}.d")
-            dirs+=("$sys/$u.d")
-            local drops=()
-            for d in "${dirs[@]}"; do drops+=("$d"/*.conf); done
+            local u=$1 line joined key val sect d f
+            local main=$2
+            # most specific first: the unit, its template, its name cut at each "-", its type; of
+            # drop-ins of one name only the first counts, and they apply in order of name
+            local type=${u##*.} stem=${u%.*}
+            [[ $u != *@*.* ]] || stem=${u%%@*}
+            local dirs=("$sys/$u.d")
+            [[ $u != *@*.* ]] || dirs+=("$sys/$stem@.$type.d")
+            while [[ $stem == *-* ]]; do stem=${stem%-*}; dirs+=("$sys/$stem-.$type.d"); done
+            dirs+=("$sys/$type.d")
+            local -A named=()
             local sorted=()
-            # by the name of the drop-in, whichever directory it is in (a name holds no "/")
-            (( ${#drops[@]} == 0 )) || mapfile -t sorted < <(for d in "${drops[@]}"; do printf "%s/%s\n" "${d##*/}" "$d"; done | sort -s -t / -k1,1 | cut -d / -f 2-)
+            for d in "${dirs[@]}"; do
+                for f in "$d"/*.conf; do
+                    [[ -z ${named[${f##*/}]:-} ]] || continue
+                    named[${f##*/}]=$f
+                done
+            done
+            # by name (a name holds no "/")
+            (( ${#named[@]} == 0 )) || mapfile -t sorted < <(for d in "${!named[@]}"; do printf "%s/%s\n" "$d" "${named[$d]}"; done | sort -t / -k1,1 | cut -d / -f 2-)
             dd=yes after=()
-            for f in "$f" "${sorted[@]}"; do
+            for f in "$main" "${sorted[@]}"; do
                 sect= joined=
                 while IFS= read -r line || [[ -n $line ]]; do
+                    # a comment inside a continued line is skipped, the line goes on
+                    if [[ -n $joined && ${line#"${line%%[![:space:]]*}"} == [#\;]* ]]; then continue; fi
                     if [[ $line == *\\ ]]; then joined+="${line%\\} "; continue; fi
                     line=$joined$line joined=
                     line=${line#"${line%%[![:space:]]*}"}
@@ -191,7 +204,7 @@ sysext out:
                     key=${key%"${key##*[![:space:]]}"}
                     case $key in
                         DefaultDependencies) dd=${val//[[:space:]]/} ;;
-                        After) if [[ -z ${val//[[:space:]]/} ]]; then after=(); else set -f; after+=($val); set +f; fi ;;
+                        After) set -f; after+=($val); set +f ;;
                     esac
                 done < "$f"
             done

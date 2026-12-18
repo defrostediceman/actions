@@ -202,6 +202,15 @@ test-sysext:
     mkdir "$u/sysext-test-drop.service.d"
     printf '[Unit]\nAfter=basic.target\n' > "$u/sysext-test-drop.service.d/late.conf"
     printf '[Unit]\nDefaultDependencies=no\nAfter=sysinit.target\nAfter=\nAfter=local-fs.target\n' > "$u/sysext-test-reset.service"
+    # a drop-in for a prefix of the name; one shadowed by a drop-in of its name nearer the unit
+    printf '%s' "$unit" > "$u/sysext-test-pre-fix.service"
+    mkdir "$u/sysext-test-pre-.service.d"
+    printf '[Unit]\nAfter=basic.target\n' > "$u/sysext-test-pre-.service.d/late.conf"
+    printf '%s' "$unit" > "$u/shadowtest-x.service"
+    mkdir "$u/shadowtest-x.service.d" "$u/shadowtest-.service.d"
+    printf '[Unit]\nAfter=basic.target\n' > "$u/shadowtest-.service.d/same.conf"
+    printf '[Unit]\nAfter=local-fs.target\n' > "$u/shadowtest-x.service.d/same.conf"
+    printf '[Unit]\nDefaultDependencies=no\nAfter=local-fs.target \\\n# sysinit.target\n  local-fs-pre.target\n' > "$u/sysext-test-comment.service"
     rm -f "$dir/out/sysext-test-1.0.raw"
     sysext SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS="sysext-test.service  sysext-test-at@one.service"
     inspect '
@@ -214,7 +223,9 @@ test-sysext:
     sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test.service
     inspect '
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system\nEXTENSION_RESTART_UNITS=sysext-test.service'\'' ]]'
-    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-reset.service >/dev/null
+    refuses "is ordered after sysinit.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-reset.service
+    refuses "is ordered after basic.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-pre-fix.service
+    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS="shadowtest-x.service sysext-test-comment.service" >/dev/null
     refuses "sysext-test-late.service needs DefaultDependencies=no" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-late.service
     refuses "is ordered after nftables.service, which is not in the image" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-host.service
     refuses "is ordered after sysinit.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-cont.service
