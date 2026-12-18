@@ -23,10 +23,10 @@ inputs:
     description: The os-release VERSION_ID those hosts must have; needed unless id is _any
     default: ""
   reload-manager:
-    description: "true: systemd reloads its units after merging it, for an image with units of its own (systemd 256 or later)"
+    description: "true: systemd reloads its units after merging it, for an image with units of its own (systemd 255 or later); it starts none"
     default: "false"
   restart-units:
-    description: Units of the image's, separated by spaces, restarted after that reload; needs reload-manager
+    description: "Units of the image's, separated by spaces, started after each merge & stopped when it is unmerged (systemd 262 or later); each needs DefaultDependencies=no"
     default: ""
   out:
     description: The directory the image is written to

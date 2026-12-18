@@ -28,11 +28,14 @@ _sysext-image:
 #
 # SYSEXT_NAME and SYSEXT_VERSION name it. SYSEXT_ARCH (x86-64, arm64, or empty for any) and
 # SYSEXT_ID (_any by default, for any distribution) with SYSEXT_VERSION_ID (needed unless _any)
-# say which hosts merge it. SYSEXT_RELOAD_MANAGER=1 has systemd reload its units after merging
-# it, as an image with units of its own needs: one wanted at boot is otherwise not started, as the
-# merge comes after the boot's units are loaded. SYSEXT_RESTART_UNITS, unit names separated by
-# spaces, are then restarted, each a unit the image holds. Both need systemd 256 or later on the
-# host; an older one ignores them. The image is then checked: only usr/ and opt/, every path labelled,
+# say which hosts merge it. SYSEXT_RELOAD_MANAGER=1 has systemd reload its units after each merge
+# (systemd 255 or later), so the units the image brings are known. A reload starts none of them: one
+# wanted at boot is not started, as the merge comes after the boot's units are queued. So
+# SYSEXT_RESTART_UNITS, unit names separated by spaces, are (re)started after each merge or refresh
+# and stopped when it is unmerged (systemd 262 or later; an older one ignores it). Each is a unit
+# the image holds, with DefaultDependencies=no and ordered after no unit of the boot's later stages:
+# the merge waits for each start, so one that waits for sysinit.target, which waits for the merge,
+# would hang the boot. The image is then checked: only usr/ and opt/, every path labelled,
 # the extension-release as written. The action readies podman first, so it runs only where
 # setup-podman does.
 [group('sysext')]
@@ -52,14 +55,12 @@ sysext out:
     [[ $id != _any || -z $version_id ]] || fail "SYSEXT_VERSION_ID means nothing with SYSEXT_ID=_any"
     reload=${SYSEXT_RELOAD_MANAGER:-}
     [[ $reload =~ ^1?$ ]] || fail "SYSEXT_RELOAD_MANAGER is 1 or empty, not '$reload'"
-    set -f
+    [[ ${SYSEXT_RESTART_UNITS:-} != *$'\n'* ]] || fail "SYSEXT_RESTART_UNITS: separate the units with spaces, on one line"
     read -ra restart <<< "${SYSEXT_RESTART_UNITS:-}"
-    set +f
     for u in "${restart[@]}"; do
         [[ $u =~ ^[A-Za-z0-9:_.@-]+\.(service|socket|timer|path|target)$ && $u != *@.* ]] \
             || fail "SYSEXT_RESTART_UNITS: '$u' is no unit name, such as foo.service or foo@bar.service"
     done
-    (( ${#restart[@]} == 0 )) || [[ $reload == 1 ]] || fail "SYSEXT_RESTART_UNITS needs SYSEXT_RELOAD_MANAGER=1: systemd would not know the units"
     if [[ -n ${SYSEXT_TREE:-} && -n ${SYSEXT_RPMS:-} ]] || [[ -z ${SYSEXT_TREE:-} && -z ${SYSEXT_RPMS:-} ]]; then
         fail "give SYSEXT_TREE or SYSEXT_RPMS, not both or neither"
     fi
@@ -152,12 +153,20 @@ sysext out:
             [[ -z $RELOAD ]] || echo "EXTENSION_RELOAD_MANAGER=1"
             [[ -z $RESTART ]] || echo "EXTENSION_RESTART_UNITS=$RESTART"
         } > "$root/$release"
-        # a unit to restart is one the image brings, or a template it instantiates
+        # a unit to restart is one the image brings, or a template it instantiates, which the
+        # merge can start at boot without waiting for the boot it is part of
         for u in $RESTART; do
-            t=$u
-            [[ $u != *@*.* ]] || t=${u%%@*}@.${u##*.}
-            [[ -f $root/usr/lib/systemd/system/$t || -f $root/usr/lib/systemd/system/$u ]] \
-                || fail "EXTENSION_RESTART_UNITS: the image has no /usr/lib/systemd/system/$t"
+            f=$root/usr/lib/systemd/system/$u
+            if [[ ! -f $f && $u == *@*.* ]]; then f=$root/usr/lib/systemd/system/${u%%@*}@.${u##*.}; fi
+            [[ -f $f && ! -L $f ]] || fail "EXTENSION_RESTART_UNITS: the image has no /usr/lib/systemd/system/${f##*/}"
+            grep -Eiq "^[[:space:]]*DefaultDependencies[[:space:]]*=[[:space:]]*(no|false|off|0)[[:space:]]*$" "$f" \
+                || fail "EXTENSION_RESTART_UNITS: ${f##*/} needs DefaultDependencies=no, or its start at boot waits for sysinit.target, which waits for the merge"
+            for a in $(sed -nE "s/^[[:space:]]*After[[:space:]]*=//p" "$f"); do
+                case $a in
+                    sysinit.target|basic.target|sockets.target|timers.target|paths.target|network.target|network-online.target|multi-user.target|graphical.target|default.target|systemd-sysext.service)
+                        fail "EXTENSION_RESTART_UNITS: ${f##*/} is ordered after $a, which comes after the merge, so the boot would hang" ;;
+                esac
+            done
         done
         chmod 0644 "$root/$release"
         # the labels the targeted policy gives each path on a host

@@ -186,8 +186,12 @@ test-sysext:
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=fedora\nVERSION_ID=45\nSYSEXT_SCOPE=system'\'' ]]'
 
     # units of its own, which systemd loads after the merge & restarts
-    install -D -m 0644 /dev/null "$dir/units/usr/lib/systemd/system/sysext-test.service"
-    install -D -m 0644 /dev/null "$dir/units/usr/lib/systemd/system/sysext-test-at@.service"
+    unit=$'[Unit]\nDefaultDependencies=no\nAfter=local-fs.target nftables.service\n'
+    mkdir -p "$dir/units/usr/lib/systemd/system"
+    printf '%s' "$unit" > "$dir/units/usr/lib/systemd/system/sysext-test.service"
+    printf '%s' "$unit" > "$dir/units/usr/lib/systemd/system/sysext-test-at@.service"
+    printf '%s' "${unit/DefaultDependencies=no/}" > "$dir/units/usr/lib/systemd/system/sysext-test-late.service"
+    printf '%s\nAfter=sysinit.target\n' "$unit" > "$dir/units/usr/lib/systemd/system/sysext-test-after.service"
     rm -f "$dir/out/sysext-test-1.0.raw"
     sysext SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS="sysext-test.service  sysext-test-at@one.service"
     inspect '
@@ -196,7 +200,13 @@ test-sysext:
     sysext SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1
     inspect '
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system\nEXTENSION_RELOAD_MANAGER=1'\'' ]]'
-    refuses "needs SYSEXT_RELOAD_MANAGER=1" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test.service
+    rm -f "$dir/out/sysext-test-1.0.raw"
+    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test.service
+    inspect '
+        [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system\nEXTENSION_RESTART_UNITS=sysext-test.service'\'' ]]'
+    refuses "needs DefaultDependencies=no" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-late.service
+    refuses "is ordered after sysinit.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-after.service
+    refuses "on one line" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=$'sysext-test.service\nsysext-test-at@x.service'
     refuses "SYSEXT_RELOAD_MANAGER is 1 or empty" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=yes
     for u in 'x;id.service' sysext-test sysext-test-at@.service ../x.service 'a$(id).service'; do
         refuses "is no unit name" SYSEXT_TREE="$dir/units" SYSEXT_RELOAD_MANAGER=1 SYSEXT_RESTART_UNITS="$u"
