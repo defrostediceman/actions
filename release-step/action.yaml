@@ -23,7 +23,7 @@ inputs:
     description: "true: the release has no signatures, as a private repository's"
     default: "false"
   key:
-    description: "sums-sign: the private half of SUMS-GPG-KEY-defrostediceman, such as secrets.SUMS_SIGNING_KEY; empty for none"
+    description: "sums-sign: the private half of SUMS-GPG-KEY-defrostediceman, such as secrets.SUMS_SIGNING_KEY; empty for none, which fails if there is a .raw image"
     default: ""
 outputs:
   sums:

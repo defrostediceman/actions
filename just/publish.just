@@ -131,7 +131,7 @@ release-sums-sign dir:
         test=true
     elif [[ -z "${SUMS_SIGNING_KEY:-}" ]]; then
         # hosts that update an image with systemd-sysupdate & Verify=yes would refuse the release
-        if [[ -n $(find "$dir" -maxdepth 1 -name '*.raw' -print -quit) ]]; then
+        if [[ -n $(find "$dir" -maxdepth 1 -name '*.raw*' -print -quit) ]]; then
             echo "::error::release-sums-sign: no SUMS_SIGNING_KEY, which a release with a .raw image needs: is it in the release environment, & does the caller pass it?"
             exit 1
         fi
