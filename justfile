@@ -33,6 +33,15 @@ test-checkout persist:
     git rev-parse --verify -q origin/main >/dev/null
     echo "checkout ok (persist={{ persist }})"
 
+# Run in CI before ./setup-podman installs one: uses the runner's podman, & notes what must not change
+test-podman-before:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    podman --version | grep -vE ' (5\.8\.11|6\.2\.1)$'
+    for i in 1 2 3; do podman run --rm {{ busybox }} true; sudo podman run --rm {{ busybox }} true; done
+    find /etc/containers -maxdepth 1 -type f -exec sha256sum {} + > "$RUNNER_TEMP/containers.sums"
+    stat -c %a /usr/local/bin > "$RUNNER_TEMP/bin.mode"
+
 # Run in CI after ./setup-podman: it is podman VERSION, by default the action's, that builds & runs
 # a container, with root & without
 test-podman version=`sed -n 's/^    default: //p' setup-podman/action.yaml`:
@@ -57,9 +66,12 @@ test-podman version=`sed -n 's/^    default: //p' setup-podman/action.yaml`:
         done
         podman run --rm --network=none {{ busybox }} true || die "rootless: not after root's podman"
         sudo curl -fsS --unix-socket /run/podman/podman.sock http://d/v5.0.0/libpod/version | grep -qF '"{{ version }}"' || die "the socket is another podman's"
-        # the runner's own, which the archive's would replace
-        dpkg -V golang-github-containers-common containers-common 2>/dev/null | grep -F policy.json && die "policy.json was changed"
-        ! grep -rqs insecureAcceptAnything /usr/local/etc/containers || die "a policy.json came with it"
+        # each container's cleanup ends, which a lock of the older podman's would stop
+        for try in {1..20}; do pgrep -f 'podman.* container cleanup' >/dev/null || break; sleep 0.5; done
+        ! pgrep -af 'podman.* container cleanup' || die "cleanups hang"
+        # Docker's own runc, not the archive's
+        [[ ! -e /usr/local/bin/runc ]] || die "there is a runc in /usr/local/bin"
+        docker run --rm {{ busybox }} true || die "docker does not run"
     fi
     echo "podman ok"
 

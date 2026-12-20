@@ -17,13 +17,13 @@ setup-podman:
     podman --version
 
 # Installs PODMAN_VERSION from its static build, with its own helpers & runtime, over the runner's older
-# podman, for sudo too; under act, nothing
+# podman, for sudo too. "runner", & anything under act, leaves the one that is there.
 [group('runner')]
 install-podman:
     #!/usr/bin/env bash
     set -euo pipefail
     version=${PODMAN_VERSION:?is the podman to install}
-    [[ "${ACT:-}" != true ]] || exit 0
+    [[ "${ACT:-}" != true && "$version" != runner ]] || exit 0
     [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo "install-podman is for GitHub-hosted runners only" >&2; exit 1; }
     # each was checked against the build's OpenPGP signature when it was pinned
     case "$version-$(uname -m)" in
@@ -33,6 +33,9 @@ install-podman:
         6.2.1-aarch64) arch=arm64 sum=8379c337701ec827bc86916478ba8953aca9992d0a08bc6b85a9de72e352f857 ;;
         *) echo "::error::setup-podman: no podman $version pinned for $(uname -m)"; exit 1 ;;
     esac
+    # again in one job: its containers may be running, so its locks are left alone
+    installed() { [[ $("$@" /usr/local/bin/podman version --format '{{{{.Client.Version}}' 2>/dev/null) == "$version" ]]; }
+    if installed env && installed sudo; then exit 0; fi
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     # not cached: a cache written by a job running untrusted code could reach one holding secrets
@@ -41,25 +44,24 @@ install-podman:
     echo "$sum  $work/podman.tgz" | sha256sum -c --quiet -
     # the running engine would write its locks again in its own layout
     sudo systemctl stop podman.socket podman.service 2>/dev/null || true
-    # Only /usr/local: the archive's /etc/containers has a policy.json that accepts any image, where the
-    # runner's may ask for signatures.
-    sudo tar -xzf "$work/podman.tgz" -C /usr/local --strip-components=3 --no-same-owner "podman-linux-$arch/usr/local"
-    # the runner's containers.conf may name its own crun by path, too old for this podman
-    sudo install -D -m 0644 /dev/stdin /etc/containers/containers.conf.d/50-setup-podman.conf \
-        <<< $'[engine]\nruntime = "crun"\n[engine.runtimes]\ncrun = ["/usr/local/bin/crun"]'
-    hash -r
-    # The runner's sudo keeps XDG_RUNTIME_DIR, so root's crun would make this first, as its own, & the
-    # runner's could then not write there
-    mkdir -p -m 0700 "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/crun"
-    # Docker drops what is forwarded unless its own rules allow it, & nftables rules, all that podman 6
-    # writes, cannot undo that: root's containers would have no network
+    # Only /usr/local, so that /etc/containers stays the runner's. Not its runc, which Docker would find
+    # before its own, nor its fusermount3, which is not setuid as the runner's is.
+    sudo tar -xzf "$work/podman.tgz" -C /usr/local --strip-components=3 --no-same-owner --no-overwrite-dir \
+        --exclude='*/bin/runc' --exclude='*/bin/fusermount3' "podman-linux-$arch/usr/local"
+    # Read after the runner's own, which may name an older crun by path, or iptables, which podman 6 has not
+    sudo install -D -m 0644 /dev/stdin /etc/containers/containers.conf.d/99-setup-podman.conf \
+        <<< $'[engine]\nruntime = "crun"\n[engine.runtimes]\ncrun = ["/usr/local/bin/crun"]\n[network]\nfirewall_driver = "nftables"'
+    # Docker drops what is forwarded unless iptables rules allow it, which nftables rules cannot undo:
+    # root's containers would have no network
     sudo iptables -P FORWARD ACCEPT
-    # locks left by the older podman may not open
-    for as in "sudo" ""; do
-        $as podman info >/dev/null 2>&1 && continue
-        if [[ -n "$as" ]]; then lock=/dev/shm/libpod_lock; else lock=/dev/shm/libpod_rootless_lock_$(id -u); fi
-        $as podman system renumber || { $as rm -f "$lock"; $as podman system renumber; }
-    done
+    # The runner's sudo keeps XDG_RUNTIME_DIR, so root's crun may make this first, as its own, & the
+    # runner's could then not write there
+    sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/crun"
+    hash -r
+    # Locks the older podman made can open & still never unlock, as the two C libraries differ
+    sudo rm -f /dev/shm/libpod_lock "/dev/shm/libpod_rootless_lock_$(id -u)"
+    sudo podman system renumber
+    podman system renumber
     sudo systemctl daemon-reload
     sudo systemctl start podman.socket
     for as in "sudo" ""; do
