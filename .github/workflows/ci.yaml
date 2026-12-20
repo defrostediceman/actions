@@ -45,6 +45,25 @@ jobs:
       - if: matrix.runner == 'ubuntu-24.04' && matrix.persist == 'false'
         run: just ci
 
+  # the next podman, so that moving every caller to it is a change of setup-podman's default
+  podman:
+    name: Podman ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        version: [6.2.1]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+      - uses: ./checkout
+      - uses: ./setup-podman
+        with:
+          version: ${{ matrix.version }}
+      - uses: ./setup-just
+      - run: just test-podman ${{ matrix.version }}
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04

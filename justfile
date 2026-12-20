@@ -33,10 +33,33 @@ test-checkout persist:
     git rev-parse --verify -q origin/main >/dev/null
     echo "checkout ok (persist={{ persist }})"
 
-# Run in CI after ./setup-podman: rootless podman runs a container
-test-podman:
+# Run in CI after ./setup-podman: it is podman VERSION, by default the action's, that builds & runs
+# a container, with root & without
+test-podman version=`sed -n 's/^    default: //p' setup-podman/action.yaml`:
+    #!/usr/bin/env bash
+    set -euo pipefail
     podman run --rm --network=none {{ busybox }} true
-    [[ "${ACT:-}" == true ]] || grep -q cgroupfs ~/.config/containers/containers.conf
+    if [[ "${ACT:-}" != true ]]; then
+        grep -q cgroupfs ~/.config/containers/containers.conf
+        die() { echo "test-podman: $1" >&2; exit 1; }
+        dir=$(mktemp -d)
+        printf 'FROM %s\nRUN echo built > /built\n' {{ busybox }} > "$dir/Containerfile"
+        for as in "" sudo; do
+            who=${as:-rootless}
+            [[ $($as podman version --format '{{{{.Client.Version}}') == "{{ version }}" ]] || die "$who: not podman {{ version }}"
+            # its own runtime & helpers, not the runner's older ones
+            [[ $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}') == "/usr/local/bin/crun /usr/local/lib/podman/conmon" ]] \
+                || die "$who: $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}')"
+            $as podman build -q -t localhost/test-podman "$dir" >/dev/null
+            [[ $($as podman run --rm localhost/test-podman cat /built) == built ]] || die "$who: the image is not what was built"
+            # the network, by name
+            $as podman run --rm {{ busybox }} wget -q -O /dev/null https://github.com || die "$who: no network"
+        done
+        sudo curl -fsS --unix-socket /run/podman/podman.sock http://d/v5.0.0/libpod/version | grep -qF '"{{ version }}"' || die "the socket is another podman's"
+        # the runner's own, which the archive's would replace
+        dpkg -V golang-github-containers-common containers-common 2>/dev/null | grep -F policy.json && die "policy.json was changed"
+        ! grep -rqs insecureAcceptAnything /usr/local/etc/containers || die "a policy.json came with it"
+    fi
     echo "podman ok"
 
 # Run in CI after ./lint: titles & ranges pass or fail as they should
