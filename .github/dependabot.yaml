@@ -11,6 +11,18 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: "ci(deps)"
+  # setup-podman's, each within its own major: callers move to the next by its default version
+  - package-ecosystem: docker
+    directories: ["/setup-podman/5", "/setup-podman/6"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: "build(deps)"
   - package-ecosystem: docker
     directory: /
     schedule:
