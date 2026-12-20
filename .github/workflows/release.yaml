@@ -27,7 +27,7 @@ on:
         description: The key of the caller's release environment, if it releases RPMs. One not passed is empty.
         required: false
       SUMS_SIGNING_KEY:
-        description: "The key of the caller's release environment that signs SHA256SUMS as SHA256SUMS.gpg, for systemd-sysupdate: the private half of SUMS-GPG-KEY-defrostediceman. One not passed is empty, & there is no SHA256SUMS.gpg."
+        description: "The key of the caller's release environment that signs SHA256SUMS as SHA256SUMS.gpg, for systemd-sysupdate: the private half of SUMS-GPG-KEY-defrostediceman. One not passed is empty: there is no SHA256SUMS.gpg, & a release with a .raw image fails."
         required: false
     outputs:
       tag:

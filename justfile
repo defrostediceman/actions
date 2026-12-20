@@ -756,7 +756,7 @@ test-release-dry-run:
     echo "test-release-dry-run: ok"
 
 # Run in CI: SHA256SUMS.gpg is written only by the published key's private half, & checked as
-# systemd-pull checks it; with no key, there is none
+# systemd-pull checks it; with no key there is none, & a .raw image is refused
 test-release-sums-sign:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -774,6 +774,9 @@ test-release-sums-sign:
     fresh; rm "$t/d/SHA256SUMS"; refuses "no SHA256SUMS" sign
     fresh; out=$(sign); grep -qF "no SUMS_SIGNING_KEY" <<<"$out" || die "$out"
     [[ ! -e "$t/d/SHA256SUMS.gpg" ]] || die "signed with no key"
+    for image in tool_1.0_x86-64.raw{,.xz}; do
+        fresh; : > "$t/d/$image"; refuses "which a release with a .raw image needs" sign
+    done
     # another key than the published one's
     export GNUPGHOME=$t/gnupg
     mkdir -m 700 "$GNUPGHOME"
