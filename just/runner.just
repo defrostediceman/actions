@@ -25,12 +25,10 @@ install-podman:
     set -euo pipefail
     [[ "${ACT:-}" != true ]] || exit 0
     [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo "install-podman is for GitHub-hosted runners only" >&2; exit 1; }
-    # the drop-in is written below: this job chose one before
+    # written last, so there only once an install was whole: the version this job chose before
+    stamp=/usr/local/share/setup-podman/version
     major=${PODMAN_VERSION:-}
-    if [[ -z "$major" && -e /etc/containers/containers.conf.d/99-setup-podman.conf ]]; then
-        major=$(/usr/local/bin/podman version --format '{{{{.Client.Version}}')
-        major=${major%%.*}
-    fi
+    if [[ -z "$major" && -f "$stamp" ]]; then major=$(cut -d. -f1 "$stamp"); fi
     action="{{ source_directory() }}/../setup-podman"
     major=${major:-$(sed -n 's/^    default: "\(.*\)"$/\1/p' "$action/action.yaml")}
     [[ "$major" =~ ^[0-9]+$ && -f "$action/$major/Containerfile" ]] || { echo "::error::setup-podman: no podman $major; there is $(cd "$action" && echo [0-9]*)"; exit 1; }
@@ -38,28 +36,28 @@ install-podman:
     [[ "$image" =~ ^[a-z./-]+:([0-9.]+)@sha256:[0-9a-f]{64}$ ]] || { echo "::error::setup-podman: podman $major is not pinned by version & digest: $image"; exit 1; }
     version=${BASH_REMATCH[1]}
     # again in one job: its containers may be running, so its locks are left alone
-    installed() { [[ $("$@" /usr/local/bin/podman version --format '{{{{.Client.Version}}' 2>/dev/null) == "$version" ]]; }
-    if installed env && installed sudo; then exit 0; fi
+    if [[ -f "$stamp" && $(<"$stamp") == "$version" ]]; then exit 0; fi
     # the older podman's running containers hold locks & storage that are redone below
     if command -v podman >/dev/null && [[ -n $(podman ps -q; sudo podman ps -q) ]]; then
         echo "::error::setup-podman: containers are running; put it before any step that uses podman"; exit 1
     fi
     # With Docker, which checks the digest & leaves the older podman's storage alone. Not cached: a cache
     # written by a job running untrusted code could reach one holding secrets.
+    unset DOCKER_HOST DOCKER_CONTEXT DOCKER_DEFAULT_PLATFORM
     for try in 1 2 3 4 5; do
         ! docker pull -q "$image" >/dev/null || break
         (( try < 5 )) || { echo "::error::setup-podman: could not pull $image"; exit 1; }
         sleep $((try * 5))
     done
     container=$(docker create "$image")
+    trap 'docker rm "$container" >/dev/null || true; docker rmi "$image" >/dev/null || true' EXIT
+    sudo rm -f "$stamp"
     # the running engine would write its locks again in its own layout
     sudo systemctl stop podman.socket podman.service 2>/dev/null || true
     # Only /usr/local, so that /etc/containers stays the runner's. Not its runc, which Docker would find
     # before its own, nor its fusermount3, which is not setuid as the runner's is.
     docker cp "$container:/usr/local/." - | sudo tar -x -C /usr/local --no-same-owner --no-overwrite-dir \
         --exclude='*/runc' --exclude='*/fusermount3'
-    docker rm "$container" >/dev/null
-    docker rmi "$image" >/dev/null
     # The image has no units, & the runner's name its own podman
     for unit in /usr/lib/systemd/{system,user}/podman*.service; do
         [[ ! -f "$unit" ]] || sed 's#/usr/bin/podman#/usr/local/bin/podman#g' "$unit" | sudo install -D -m 0644 /dev/stdin "/usr/local/lib/${unit#/usr/lib/}"
@@ -93,3 +91,4 @@ install-podman:
         got=$($as podman version --format '{{{{.Client.Version}}')
         [[ "$got" == "$version" ]] || { echo "::error::setup-podman: ${as:-the runner}'s podman is $got, not $version"; exit 1; }
     done
+    sudo install -D -m 0644 /dev/stdin "$stamp" <<< "$version"

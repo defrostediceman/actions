@@ -73,7 +73,9 @@ test-podman major=`sed -n 's/^    default: "\(.*\)"$/\1/p' setup-podman/action.y
         # each container's cleanup ends, which a lock of the older podman's would stop
         for try in {1..20}; do pgrep -f 'podman.* container cleanup' >/dev/null || break; sleep 0.5; done
         ! pgrep -af 'podman.* container cleanup' || die "cleanups hang"
-        # Docker's own runc, not the archive's
+        [[ $(</usr/local/share/setup-podman/version) == "$version" ]] || die "the install is not marked as whole"
+        [[ -z $(docker ps -aq) ]] || die "the install left a container"
+        # Docker's own runc, not the image's
         [[ ! -e /usr/local/bin/runc ]] || die "there is a runc in /usr/local/bin"
         docker run --rm {{ busybox }} true || die "docker does not run"
     fi
