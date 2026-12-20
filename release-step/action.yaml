@@ -37,7 +37,7 @@ runs:
   steps:
     - if: inputs.step == 'sums' || inputs.step == 'sums-sign' || inputs.step == 'sign' || inputs.step == 'dry-run'
       shell: bash
-      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman'
+      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman install-podman'
     - id: run
       shell: bash
       env:

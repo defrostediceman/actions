@@ -2,7 +2,7 @@ name: Setup podman
 description: Install a current podman on a GitHub Ubuntu runner, & ready it for rootless use.
 inputs:
   version:
-    description: "The podman to install, one of those pinned in just/runner.just, or runner: keep the runner's"
+    description: "The podman to install, one of those pinned in just/runner.just"
     default: 5.8.11
 runs:
   using: composite

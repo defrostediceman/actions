@@ -813,7 +813,10 @@ test-release-workflow:
             "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", null, null],
         draft: [null, null, null], promote: [null]}'
     holds "unsigned is for a private repository" "$release" '[.jobs[].steps[].with.unsigned // empty] == ["${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}"]'
-    holds "what is signed is built with the runner's podman" "$release" '[.jobs.build.steps[] | select((.uses // "") | test("setup-podman")) | .with.version] == ["runner"]'
+    for action in lint rpm-sign sysext release-step; do
+        holds "$action installs the podman it runs, with no key at hand" "$(json "$action/action.yaml")" '.runs.steps[0] | (.run | test("setup-podman install-podman")) and ((.env // {}) | tostring | test("key"; "i") | not)'
+    done
+    holds "a release is checked & built with the podman pull requests use" "$release" '[.jobs | to_entries[] | .key as $j | .value.steps[] | select((.uses // "") | test("setup-podman")) | [$j, .with]] == [["check", null], ["build", null]]'
     holds "no checkout keeps a token" "$release" '[.jobs[].steps[] | select((.uses // "") | test("checkout")) | .with] | length == 4 and all(. == {"fetch-depth": 0})'
     holds "no environment variables but the jobs' steps'" "$release" '.env == null and ([.jobs[].env // empty] == [])'
     holds "RPMs are signed with the real key" "$release" '[.jobs.sign.steps[2].with] == [{dir: "release", key: "${{{{ secrets.RPM_SIGNING_KEY }}"}]'

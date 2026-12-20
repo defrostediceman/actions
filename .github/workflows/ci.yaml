@@ -59,9 +59,7 @@ jobs:
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: ./checkout
-      - uses: ./setup-podman
-        with:
-          version: runner
+      - run: ./run.sh setup-podman
       - uses: ./setup-just
       - if: ${{ !env.ACT }}
         run: just test-podman-before
@@ -72,6 +70,10 @@ jobs:
       - uses: ./setup-podman
         with:
           version: ${{ matrix.version }}
+      # an action that runs podman keeps the one its job chose
+      - uses: ./lint
+        with:
+          title: "ci: a title"
       - run: just test-podman ${{ matrix.version }}
       - if: ${{ !env.ACT }}
         run: sha256sum -c "$RUNNER_TEMP/containers.sums" && test "$(stat -c %a /usr/local/bin)" = "$(cat "$RUNNER_TEMP/bin.mode")"
@@ -90,8 +92,11 @@ jobs:
         uses: ./lint
         with:
           title: ${{ github.event.pull_request.title }}
-      - uses: ./setup-podman
       - uses: ./setup-just
+      # which installed podman by itself
+      - if: github.event_name == 'pull_request'
+        run: just test-podman
+      - uses: ./setup-podman
       - run: just test-lint
       - run: just test-act
       - run: just test-rpm-sign

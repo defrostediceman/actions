@@ -52,5 +52,5 @@ runs:
         SYSEXT_RELOAD_MANAGER: ${{ inputs.reload-manager == 'true' && '1' || '' }}
         SYSEXT_RESTART_UNITS: ${{ inputs.restart-units }}
       run: |
-        "$GITHUB_ACTION_PATH/../run.sh" setup-podman
+        "$GITHUB_ACTION_PATH/../run.sh" setup-podman install-podman
         "$GITHUB_ACTION_PATH/../run.sh" sysext "$OUT"
