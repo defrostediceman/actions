@@ -103,6 +103,9 @@ jobs:
         with:
           fetch-depth: 0
       - uses: defrostediceman/actions/setup-podman@main
+        with:
+          # what is made here is signed, so not with a third party's build
+          version: runner
       - uses: defrostediceman/actions/setup-just@main
       - env:
           ASSETS: ${{ inputs.assets }}

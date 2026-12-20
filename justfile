@@ -33,10 +33,48 @@ test-checkout persist:
     git rev-parse --verify -q origin/main >/dev/null
     echo "checkout ok (persist={{ persist }})"
 
-# Run in CI after ./setup-podman: rootless podman runs a container
-test-podman:
+# Run in CI before ./setup-podman installs one: uses the runner's podman, & notes what must not change
+test-podman-before:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    podman --version | grep -vE ' (5\.8\.11|6\.2\.1)$'
+    for i in 1 2 3; do podman run --rm {{ busybox }} true; sudo podman run --rm {{ busybox }} true; done
+    find /etc/containers -maxdepth 1 -type f -exec sha256sum {} + > "$RUNNER_TEMP/containers.sums"
+    stat -c %a /usr/local/bin > "$RUNNER_TEMP/bin.mode"
+
+# Run in CI after ./setup-podman: it is podman VERSION, by default the action's, that builds & runs
+# a container, with root & without
+test-podman version=`sed -n 's/^    default: //p' setup-podman/action.yaml`:
+    #!/usr/bin/env bash
+    set -euo pipefail
     podman run --rm --network=none {{ busybox }} true
-    [[ "${ACT:-}" == true ]] || grep -q cgroupfs ~/.config/containers/containers.conf
+    if [[ "${ACT:-}" != true ]]; then
+        grep -q cgroupfs ~/.config/containers/containers.conf
+        die() { echo "test-podman: $1" >&2; exit 1; }
+        dir=$(mktemp -d)
+        printf 'FROM %s\nRUN echo built > /built\n' {{ busybox }} > "$dir/Containerfile"
+        for as in "" sudo; do
+            who=${as:-rootless}
+            [[ $($as podman version --format '{{{{.Client.Version}}') == "{{ version }}" ]] || die "$who: not podman {{ version }}"
+            # its own runtime & helpers, not the runner's older ones
+            [[ $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}') == "/usr/local/bin/crun /usr/local/lib/podman/conmon" ]] \
+                || die "$who: $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}')"
+            root=$([[ -n "$as" ]] && echo /var/lib || echo "$HOME/.local/share")/containers/storage
+            [[ $($as podman info --format '{{{{.Store.GraphRoot}}') == "$root" ]] || die "$who: its storage is not $root"
+            $as podman build -q -t localhost/test-podman "$dir" >/dev/null
+            [[ $($as podman run --rm localhost/test-podman cat /built) == built ]] || die "$who: the image is not what was built"
+            # the network, by name
+            $as podman run --rm {{ busybox }} wget -q -O /dev/null https://github.com || die "$who: no network"
+        done
+        podman run --rm --network=none {{ busybox }} true || die "rootless: not after root's podman"
+        sudo curl -fsS --unix-socket /run/podman/podman.sock http://d/v5.0.0/libpod/version | grep -qF '"{{ version }}"' || die "the socket is another podman's"
+        # each container's cleanup ends, which a lock of the older podman's would stop
+        for try in {1..20}; do pgrep -f 'podman.* container cleanup' >/dev/null || break; sleep 0.5; done
+        ! pgrep -af 'podman.* container cleanup' || die "cleanups hang"
+        # Docker's own runc, not the archive's
+        [[ ! -e /usr/local/bin/runc ]] || die "there is a runc in /usr/local/bin"
+        docker run --rm {{ busybox }} true || die "docker does not run"
+    fi
     echo "podman ok"
 
 # Run in CI after ./lint: titles & ranges pass or fail as they should
@@ -775,6 +813,7 @@ test-release-workflow:
             "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", null, null],
         draft: [null, null, null], promote: [null]}'
     holds "unsigned is for a private repository" "$release" '[.jobs[].steps[].with.unsigned // empty] == ["${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}"]'
+    holds "what is signed is built with the runner's podman" "$release" '[.jobs.build.steps[] | select((.uses // "") | test("setup-podman")) | .with.version] == ["runner"]'
     holds "no checkout keeps a token" "$release" '[.jobs[].steps[] | select((.uses // "") | test("checkout")) | .with] | length == 4 and all(. == {"fetch-depth": 0})'
     holds "no environment variables but the jobs' steps'" "$release" '.env == null and ([.jobs[].env // empty] == [])'
     holds "RPMs are signed with the real key" "$release" '[.jobs.sign.steps[2].with] == [{dir: "release", key: "${{{{ secrets.RPM_SIGNING_KEY }}"}]'

@@ -1,7 +1,14 @@
 name: Setup podman
-description: Ready rootless podman on a GitHub Ubuntu runner.
+description: Install a current podman on a GitHub Ubuntu runner, & ready it for rootless use.
+inputs:
+  version:
+    description: "The podman to install, one of those pinned in just/runner.just, or runner: keep the runner's"
+    default: 5.8.11
 runs:
   using: composite
   steps:
     - shell: bash
-      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman'
+      env:
+        PODMAN_VERSION: ${{ inputs.version }}
+      # readied first: the install runs podman without root
+      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman install-podman'

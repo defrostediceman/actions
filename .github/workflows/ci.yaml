@@ -45,6 +45,37 @@ jobs:
       - if: matrix.runner == 'ubuntu-24.04' && matrix.persist == 'false'
         run: just ci
 
+  # Each podman that is pinned, on each runner a caller uses, after the runner's own has been used &
+  # installed twice: so that moving every caller to the next is a change of setup-podman's default
+  podman:
+    name: Podman ${{ matrix.version }} (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-latest]
+        version: [5.8.11, 6.2.1]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+      - uses: ./checkout
+      - uses: ./setup-podman
+        with:
+          version: runner
+      - uses: ./setup-just
+      - if: ${{ !env.ACT }}
+        run: just test-podman-before
+      - uses: ./setup-podman
+        with:
+          version: ${{ matrix.version }}
+      - run: just test-podman ${{ matrix.version }}
+      - uses: ./setup-podman
+        with:
+          version: ${{ matrix.version }}
+      - run: just test-podman ${{ matrix.version }}
+      - if: ${{ !env.ACT }}
+        run: sha256sum -c "$RUNNER_TEMP/containers.sums" && test "$(stat -c %a /usr/local/bin)" = "$(cat "$RUNNER_TEMP/bin.mode")"
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
