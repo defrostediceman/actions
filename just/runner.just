@@ -58,6 +58,15 @@ install-podman:
     # runner's could then not write there
     sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/crun"
     hash -r
+    # podman 6 takes the storage the runner's /etc names, root's, for the runner's user too
+    if [[ "$version" == 6.* && ! -e ~/.config/containers/storage.conf ]]; then
+        install -D -m 0644 /dev/stdin ~/.config/containers/storage.conf <<SH
+    [storage]
+    driver = "overlay"
+    graphroot = "$HOME/.local/share/containers/storage"
+    runroot = "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containers"
+    SH
+    fi
     # Locks the older podman made can open & still never unlock, as the two C libraries differ
     sudo rm -f /dev/shm/libpod_lock "/dev/shm/libpod_rootless_lock_$(id -u)"
     sudo podman system renumber
