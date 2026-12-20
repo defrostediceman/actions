@@ -1,0 +1,2 @@
+# The podman 5 that setup-podman installs. Dependabot keeps it current, within podman 5.
+FROM docker.io/mgoltzsche/podman:5.8.11@sha256:a381a2757a42093ffee6e098a3ba6825d9d022d4510e08b0928e89024480c345

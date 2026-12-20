@@ -16,7 +16,7 @@ setup-podman:
     fi
     podman --version
 
-# Installs PODMAN_VERSION from its static build, with its own helpers & runtime, over the runner's older
+# Installs podman PODMAN_VERSION, 5 or 6, from its static build, with its own helpers & runtime, over the runner's older
 # podman, for sudo too. Without PODMAN_VERSION it is the one installed here before, or else the default of
 # the setup-podman action. Under act it leaves the one that is there.
 [group('runner')]
@@ -25,39 +25,43 @@ install-podman:
     set -euo pipefail
     [[ "${ACT:-}" != true ]] || exit 0
     [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo "install-podman is for GitHub-hosted runners only" >&2; exit 1; }
-    # the drop-in is written below: this job chose one before
-    version=${PODMAN_VERSION:-}
-    if [[ -z "$version" && -e /etc/containers/containers.conf.d/99-setup-podman.conf ]]; then
-        version=$(/usr/local/bin/podman version --format '{{{{.Client.Version}}')
-    fi
-    version=${version:-$(sed -n 's/^    default: //p' "{{ source_directory() }}/../setup-podman/action.yaml")}
-    # each was checked against the build's OpenPGP signature when it was pinned
-    case "$version-$(uname -m)" in
-        5.8.11-x86_64) arch=amd64 sum=52803062a9669ac11c2ab4666bc9ec84c53b940e0228c8a651ecf9926ec16486 ;;
-        5.8.11-aarch64) arch=arm64 sum=22cc129e8dc29d0c6b27fe546beb1819d5af7b7f31de94f141c9c8fe74bff5ea ;;
-        6.2.1-x86_64) arch=amd64 sum=e95435d3ad37be41ec00a6b10ea5063563c9f8b485da47fbb1cbc21eb102464f ;;
-        6.2.1-aarch64) arch=arm64 sum=8379c337701ec827bc86916478ba8953aca9992d0a08bc6b85a9de72e352f857 ;;
-        *) echo "::error::setup-podman: no podman $version pinned for $(uname -m)"; exit 1 ;;
-    esac
+    # written last, so there only once an install was whole: the version this job chose before
+    stamp=/usr/local/share/setup-podman/version
+    major=${PODMAN_VERSION:-}
+    if [[ -z "$major" && -f "$stamp" ]]; then major=$(cut -d. -f1 "$stamp"); fi
+    action="{{ source_directory() }}/../setup-podman"
+    major=${major:-$(sed -n 's/^    default: "\(.*\)"$/\1/p' "$action/action.yaml")}
+    [[ "$major" =~ ^[0-9]+$ && -f "$action/$major/Containerfile" ]] || { echo "::error::setup-podman: no podman $major; there is $(cd "$action" && echo [0-9]*)"; exit 1; }
+    image=$(sed -n 's/^FROM //p' "$action/$major/Containerfile")
+    [[ "$image" =~ ^[a-z./-]+:([0-9.]+)@sha256:[0-9a-f]{64}$ ]] || { echo "::error::setup-podman: podman $major is not pinned by version & digest: $image"; exit 1; }
+    version=${BASH_REMATCH[1]}
     # again in one job: its containers may be running, so its locks are left alone
-    installed() { [[ $("$@" /usr/local/bin/podman version --format '{{{{.Client.Version}}' 2>/dev/null) == "$version" ]]; }
-    if installed env && installed sudo; then exit 0; fi
+    if [[ -f "$stamp" && $(<"$stamp") == "$version" ]]; then exit 0; fi
     # the older podman's running containers hold locks & storage that are redone below
     if command -v podman >/dev/null && [[ -n $(podman ps -q; sudo podman ps -q) ]]; then
         echo "::error::setup-podman: containers are running; put it before any step that uses podman"; exit 1
     fi
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    # not cached: a cache written by a job running untrusted code could reach one holding secrets
-    curl -fsSL --proto '=https' --retry 5 --retry-all-errors -o "$work/podman.tgz" \
-        "https://github.com/mgoltzsche/podman-static/releases/download/v$version/podman-linux-$arch.tar.gz"
-    echo "$sum  $work/podman.tgz" | sha256sum -c --quiet -
+    # With Docker, which checks the digest & leaves the older podman's storage alone. Not cached: a cache
+    # written by a job running untrusted code could reach one holding secrets.
+    unset DOCKER_HOST DOCKER_CONTEXT DOCKER_DEFAULT_PLATFORM
+    for try in 1 2 3 4 5; do
+        ! docker pull -q "$image" >/dev/null || break
+        (( try < 5 )) || { echo "::error::setup-podman: could not pull $image"; exit 1; }
+        sleep $((try * 5))
+    done
+    container=$(docker create "$image")
+    trap 'docker rm "$container" >/dev/null || true; docker rmi "$image" >/dev/null || true' EXIT
+    sudo rm -f "$stamp"
     # the running engine would write its locks again in its own layout
     sudo systemctl stop podman.socket podman.service 2>/dev/null || true
     # Only /usr/local, so that /etc/containers stays the runner's. Not its runc, which Docker would find
     # before its own, nor its fusermount3, which is not setuid as the runner's is.
-    sudo tar -xzf "$work/podman.tgz" -C /usr/local --strip-components=3 --no-same-owner --no-overwrite-dir \
-        --exclude='*/bin/runc' --exclude='*/bin/fusermount3' "podman-linux-$arch/usr/local"
+    docker cp "$container:/usr/local/." - | sudo tar -x -C /usr/local --no-same-owner --no-overwrite-dir \
+        --exclude='*/runc' --exclude='*/fusermount3'
+    # The image has no units, & the runner's name its own podman
+    for unit in /usr/lib/systemd/{system,user}/podman*.service; do
+        [[ ! -f "$unit" ]] || sed 's#/usr/bin/podman#/usr/local/bin/podman#g' "$unit" | sudo install -D -m 0644 /dev/stdin "/usr/local/lib/${unit#/usr/lib/}"
+    done
     # Read after the runner's own, which may name an older crun by path, or iptables, which podman 6 has not
     sudo install -D -m 0644 /dev/stdin /etc/containers/containers.conf.d/99-setup-podman.conf \
         <<< $'[engine]\nruntime = "crun"\n[engine.runtimes]\ncrun = ["/usr/local/bin/crun"]\n[network]\nfirewall_driver = "nftables"'
@@ -69,7 +73,7 @@ install-podman:
     sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/crun"
     hash -r
     # podman 6 takes the storage the runner's /etc names, root's, for other users too
-    if [[ "$version" == 6.* ]]; then
+    if (( major >= 6 )); then
         sudo install -D -m 0644 /dev/stdin /etc/containers/storage.rootless.conf.d/99-setup-podman.conf <<'SH'
     [storage]
     driver = "overlay"
@@ -87,3 +91,4 @@ install-podman:
         got=$($as podman version --format '{{{{.Client.Version}}')
         [[ "$got" == "$version" ]] || { echo "::error::setup-podman: ${as:-the runner}'s podman is $got, not $version"; exit 1; }
     done
+    sudo install -D -m 0644 /dev/stdin "$stamp" <<< "$version"

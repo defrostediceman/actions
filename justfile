@@ -37,25 +37,27 @@ test-checkout persist:
 test-podman-before:
     #!/usr/bin/env bash
     set -euo pipefail
-    podman --version | grep -vE ' (5\.8\.11|6\.2\.1)$'
+    [[ ! -e /usr/local/bin/podman ]]
     for i in 1 2 3; do podman run --rm {{ busybox }} true; sudo podman run --rm {{ busybox }} true; done
     find /etc/containers -maxdepth 1 -type f -exec sha256sum {} + > "$RUNNER_TEMP/containers.sums"
     stat -c %a /usr/local/bin > "$RUNNER_TEMP/bin.mode"
 
-# Run in CI after ./setup-podman: it is podman VERSION, by default the action's, that builds & runs
+# Run in CI after ./setup-podman: it is the release pinned of podman MAJOR, by default the action's, that builds & runs
 # a container, with root & without
-test-podman version=`sed -n 's/^    default: //p' setup-podman/action.yaml`:
+test-podman major=`sed -n 's/^    default: "\(.*\)"$/\1/p' setup-podman/action.yaml`:
     #!/usr/bin/env bash
     set -euo pipefail
     podman run --rm --network=none {{ busybox }} true
     if [[ "${ACT:-}" != true ]]; then
         grep -q cgroupfs ~/.config/containers/containers.conf
         die() { echo "test-podman: $1" >&2; exit 1; }
+        version=$(sed -nE 's/^FROM [^:@]+:([0-9.]+)@sha256:.*/\1/p' "setup-podman/{{ major }}/Containerfile")
+        [[ "$version" == "{{ major }}".* ]] || die "podman {{ major }} is pinned to '$version'"
         dir=$(mktemp -d)
         printf 'FROM %s\nRUN echo built > /built\n' {{ busybox }} > "$dir/Containerfile"
         for as in "" sudo; do
             who=${as:-rootless}
-            [[ $($as podman version --format '{{{{.Client.Version}}') == "{{ version }}" ]] || die "$who: not podman {{ version }}"
+            [[ $($as podman version --format '{{{{.Client.Version}}') == "$version" ]] || die "$who: not podman $version"
             # its own runtime & helpers, not the runner's older ones
             [[ $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}') == "/usr/local/bin/crun /usr/local/lib/podman/conmon" ]] \
                 || die "$who: $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}')"
@@ -67,11 +69,13 @@ test-podman version=`sed -n 's/^    default: //p' setup-podman/action.yaml`:
             $as podman run --rm {{ busybox }} wget -q -O /dev/null https://github.com || die "$who: no network"
         done
         podman run --rm --network=none {{ busybox }} true || die "rootless: not after root's podman"
-        sudo curl -fsS --unix-socket /run/podman/podman.sock http://d/v5.0.0/libpod/version | grep -qF '"{{ version }}"' || die "the socket is another podman's"
+        sudo curl -fsS --unix-socket /run/podman/podman.sock http://d/v5.0.0/libpod/version | grep -qF "\"$version\"" || die "the socket is another podman's"
         # each container's cleanup ends, which a lock of the older podman's would stop
         for try in {1..20}; do pgrep -f 'podman.* container cleanup' >/dev/null || break; sleep 0.5; done
         ! pgrep -af 'podman.* container cleanup' || die "cleanups hang"
-        # Docker's own runc, not the archive's
+        [[ $(</usr/local/share/setup-podman/version) == "$version" ]] || die "the install is not marked as whole"
+        [[ -z $(docker ps -aq) ]] || die "the install left a container"
+        # Docker's own runc, not the image's
         [[ ! -e /usr/local/bin/runc ]] || die "there is a runc in /usr/local/bin"
         docker run --rm {{ busybox }} true || die "docker does not run"
     fi
