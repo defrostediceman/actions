@@ -55,6 +55,7 @@ test-podman version=`sed -n 's/^    default: //p' setup-podman/action.yaml`:
             # the network, by name
             $as podman run --rm {{ busybox }} wget -q -O /dev/null https://github.com || die "$who: no network"
         done
+        podman run --rm --network=none {{ busybox }} true || die "rootless: not after root's podman"
         sudo curl -fsS --unix-socket /run/podman/podman.sock http://d/v5.0.0/libpod/version | grep -qF '"{{ version }}"' || die "the socket is another podman's"
         # the runner's own, which the archive's would replace
         dpkg -V golang-github-containers-common containers-common 2>/dev/null | grep -F policy.json && die "policy.json was changed"

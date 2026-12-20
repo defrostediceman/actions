@@ -48,6 +48,12 @@ install-podman:
     sudo install -D -m 0644 /dev/stdin /etc/containers/containers.conf.d/50-setup-podman.conf \
         <<< $'[engine]\nruntime = "crun"\n[engine.runtimes]\ncrun = ["/usr/local/bin/crun"]'
     hash -r
+    # The runner's sudo keeps XDG_RUNTIME_DIR, so root's crun would make this first, as its own, & the
+    # runner's could then not write there
+    mkdir -p -m 0700 "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/crun"
+    # Docker drops what is forwarded unless its own rules allow it, & nftables rules, all that podman 6
+    # writes, cannot undo that: root's containers would have no network
+    sudo iptables -P FORWARD ACCEPT
     # locks left by the older podman may not open
     for as in "sudo" ""; do
         $as podman info >/dev/null 2>&1 && continue
