@@ -774,6 +774,7 @@ test-release-sums-sign:
     fresh; rm "$t/d/SHA256SUMS"; refuses "no SHA256SUMS" sign
     fresh; out=$(sign); grep -qF "no SUMS_SIGNING_KEY" <<<"$out" || die "$out"
     [[ ! -e "$t/d/SHA256SUMS.gpg" ]] || die "signed with no key"
+    fresh; : > "$t/d/tool_1.0_x86-64.raw"; refuses "which a release with a .raw image needs" sign
     # another key than the published one's
     export GNUPGHOME=$t/gnupg
     mkdir -m 700 "$GNUPGHOME"

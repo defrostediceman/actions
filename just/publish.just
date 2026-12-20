@@ -109,8 +109,8 @@ release-sums dir:
 # Writes SHA256SUMS.gpg, a detached OpenPGP signature of DIR's SHA256SUMS by SUMS_SIGNING_KEY, the
 # Ed25519 key of the published SUMS-GPG-KEY-defrostediceman, for systemd-sysupdate & importctl, whose
 # GnuPG checks no post-quantum key. A key that is not its private half fails, and the signature is
-# checked as systemd-pull checks it. With no SUMS_SIGNING_KEY there is none, which a caller that
-# passes no key wants. RELEASE_SIGN_TEST=1 signs with a key made for the run instead, for dry runs &
+# checked as systemd-pull checks it. With no SUMS_SIGNING_KEY there is none, which fails if there
+# is a .raw image, as systemd-sysupdate updates those. RELEASE_SIGN_TEST=1 signs with a key made for the run instead, for dry runs &
 # act. After release-sums & before release-sign, which signs it with the rest.
 [group('release')]
 [positional-arguments]
@@ -130,6 +130,11 @@ release-sums-sign dir:
         echo "release-sums-sign: signing with a key made for the run: SHA256SUMS.gpg verifies with no published key" >&2
         test=true
     elif [[ -z "${SUMS_SIGNING_KEY:-}" ]]; then
+        # hosts that update an image with systemd-sysupdate & Verify=yes would refuse the release
+        if [[ -n $(find "$dir" -maxdepth 1 -name '*.raw' -print -quit) ]]; then
+            echo "::error::release-sums-sign: no SUMS_SIGNING_KEY, which a release with a .raw image needs: is it in the release environment, & does the caller pass it?"
+            exit 1
+        fi
         echo "release-sums-sign: no SUMS_SIGNING_KEY, so no SHA256SUMS.gpg"
         exit 0
     fi

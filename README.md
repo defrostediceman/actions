@@ -97,8 +97,9 @@ jobs:
   `<repository>-<tag>-provenance.sigstore.json` is their build provenance. RPMs are signed with [the shared key](#rpm-signing-key).
 - With `SUMS_SIGNING_KEY`, `SHA256SUMS` is also signed by [the sums key](#sums-signing-key) as `SHA256SUMS.gpg`, a
   detached OpenPGP signature, which systemd-sysupdate's `Verify=yes` checks. It has a Sigstore bundle as the rest.
+  Without the key, a public repository's release that has a `.raw` image fails before anything is published.
 - The repository needs an environment `release`, for `v*` tags only, with the secret `RPM_SIGNING_KEY` if it releases
-  RPMs, and `SUMS_SIGNING_KEY` if its `SHA256SUMS` is for systemd-sysupdate. The workflow must be called at `@main`: the signatures name it, and any other ref fails
+  RPMs, and `SUMS_SIGNING_KEY` if it releases `.raw` images, for systemd-sysupdate. The workflow must be called at `@main`: the signatures name it, and any other ref fails
   before anything is built. So does a tag that is published already.
 - `promote: false` leaves the draft, for jobs of the caller's that [try it first](#trying-a-draft-first).
 - A prerelease, such as `v1.2.0-rc.1`, is tagged by hand, and is never the latest. A private repository's release has
