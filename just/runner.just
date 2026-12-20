@@ -36,6 +36,10 @@ install-podman:
     # again in one job: its containers may be running, so its locks are left alone
     installed() { [[ $("$@" /usr/local/bin/podman version --format '{{{{.Client.Version}}' 2>/dev/null) == "$version" ]]; }
     if installed env && installed sudo; then exit 0; fi
+    # the older podman's running containers hold locks & storage that are redone below
+    if command -v podman >/dev/null && [[ -n $(podman ps -q; sudo podman ps -q) ]]; then
+        echo "::error::setup-podman: containers are running; put it before any step that uses podman"; exit 1
+    fi
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     # not cached: a cache written by a job running untrusted code could reach one holding secrets
@@ -58,13 +62,13 @@ install-podman:
     # runner's could then not write there
     sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/crun"
     hash -r
-    # podman 6 takes the storage the runner's /etc names, root's, for the runner's user too
-    if [[ "$version" == 6.* && ! -e ~/.config/containers/storage.conf ]]; then
-        install -D -m 0644 /dev/stdin ~/.config/containers/storage.conf <<SH
+    # podman 6 takes the storage the runner's /etc names, root's, for other users too
+    if [[ "$version" == 6.* ]]; then
+        sudo install -D -m 0644 /dev/stdin /etc/containers/storage.rootless.conf.d/99-setup-podman.conf <<'SH'
     [storage]
     driver = "overlay"
     graphroot = "$HOME/.local/share/containers/storage"
-    runroot = "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containers"
+    runroot = "/run/user/$UID/containers"
     SH
     fi
     # Locks the older podman made can open & still never unlock, as the two C libraries differ

@@ -59,6 +59,8 @@ test-podman version=`sed -n 's/^    default: //p' setup-podman/action.yaml`:
             # its own runtime & helpers, not the runner's older ones
             [[ $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}') == "/usr/local/bin/crun /usr/local/lib/podman/conmon" ]] \
                 || die "$who: $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}')"
+            root=$([[ -n "$as" ]] && echo /var/lib || echo "$HOME/.local/share")/containers/storage
+            [[ $($as podman info --format '{{{{.Store.GraphRoot}}') == "$root" ]] || die "$who: its storage is not $root"
             $as podman build -q -t localhost/test-podman "$dir" >/dev/null
             [[ $($as podman run --rm localhost/test-podman cat /built) == built ]] || die "$who: the image is not what was built"
             # the network, by name
@@ -811,6 +813,7 @@ test-release-workflow:
             "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", "${{{{ !github.event.repository.private }}", null, null],
         draft: [null, null, null], promote: [null]}'
     holds "unsigned is for a private repository" "$release" '[.jobs[].steps[].with.unsigned // empty] == ["${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}"]'
+    holds "what is signed is built with the runner's podman" "$release" '[.jobs.build.steps[] | select((.uses // "") | test("setup-podman")) | .with.version] == ["runner"]'
     holds "no checkout keeps a token" "$release" '[.jobs[].steps[] | select((.uses // "") | test("checkout")) | .with] | length == 4 and all(. == {"fetch-depth": 0})'
     holds "no environment variables but the jobs' steps'" "$release" '.env == null and ([.jobs[].env // empty] == [])'
     holds "RPMs are signed with the real key" "$release" '[.jobs.sign.steps[2].with] == [{dir: "release", key: "${{{{ secrets.RPM_SIGNING_KEY }}"}]'
