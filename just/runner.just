@@ -17,14 +17,20 @@ setup-podman:
     podman --version
 
 # Installs PODMAN_VERSION from its static build, with its own helpers & runtime, over the runner's older
-# podman, for sudo too. "runner", & anything under act, leaves the one that is there.
+# podman, for sudo too. Without PODMAN_VERSION it is the one installed here before, or else the default of
+# the setup-podman action. Under act it leaves the one that is there.
 [group('runner')]
 install-podman:
     #!/usr/bin/env bash
     set -euo pipefail
-    version=${PODMAN_VERSION:?is the podman to install}
-    [[ "${ACT:-}" != true && "$version" != runner ]] || exit 0
+    [[ "${ACT:-}" != true ]] || exit 0
     [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo "install-podman is for GitHub-hosted runners only" >&2; exit 1; }
+    # the drop-in is written below: this job chose one before
+    version=${PODMAN_VERSION:-}
+    if [[ -z "$version" && -e /etc/containers/containers.conf.d/99-setup-podman.conf ]]; then
+        version=$(/usr/local/bin/podman version --format '{{{{.Client.Version}}')
+    fi
+    version=${version:-$(sed -n 's/^    default: //p' "{{ source_directory() }}/../setup-podman/action.yaml")}
     # each was checked against the build's OpenPGP signature when it was pinned
     case "$version-$(uname -m)" in
         5.8.11-x86_64) arch=amd64 sum=52803062a9669ac11c2ab4666bc9ec84c53b940e0228c8a651ecf9926ec16486 ;;

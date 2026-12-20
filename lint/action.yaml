@@ -18,4 +18,4 @@ runs:
         TITLE: ${{ inputs.title }}
         FROM: ${{ inputs.from }}
         TO: ${{ inputs.to }}
-      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman lint'
+      run: '"$GITHUB_ACTION_PATH/../run.sh" setup-podman install-podman lint'
