@@ -1,5 +1,89 @@
 containerfile := source_directory() / "../Containerfile"
 
+# The check of EXTENSION_RESTART_UNITS, for the bash of a recipe that has set root, the image's tree, sys,
+# its directory of units, & RESTART: each is a unit the image brings, or a template it instantiates, which the
+# merge can start at boot without waiting for the boot it is part of. It holds no single quote, so that it
+# can go inside a bash -c '...'.
+_restart_units_check := '''
+    unitfile() {
+        local u=$1
+        if [[ -f $sys/$u && ! -L $sys/$u ]]; then echo "$sys/$u"; return; fi
+        [[ $u == *@*.* ]] && u=${u%%@*}@.${u##*.}
+        [[ -f $sys/$u && ! -L $sys/$u ]] || return 1
+        echo "$sys/$u"
+    }
+    readunit() {
+        local u=$1 line joined key val sect d f
+        local main=$2
+        # most specific first: the unit, its template, its name cut at each "-", its type; of
+        # drop-ins of one name only the first counts, and they apply in order of name
+        local type=${u##*.} stem=${u%.*}
+        [[ $u != *@*.* ]] || stem=${u%%@*}
+        local dirs=("$sys/$u.d")
+        [[ $u != *@*.* ]] || dirs+=("$sys/$stem@.$type.d")
+        local inst=
+        [[ $u != *@*.* ]] || { inst=${u#*@}; inst=${inst%.*}; }
+        while [[ $stem == *-* ]]; do
+            stem=${stem%-*}
+            dirs+=("$sys/$stem-.$type.d")
+            [[ $u != *@*.* ]] || dirs+=("$sys/$stem-@$inst.$type.d" "$sys/$stem-@.$type.d")
+        done
+        dirs+=("$sys/$type.d")
+        local -A named=()
+        local sorted=()
+        for d in "${dirs[@]}"; do
+            for f in "$d"/*.conf; do
+                [[ -z ${named[${f##*/}]:-} ]] || continue
+                named[${f##*/}]=$f
+            done
+        done
+        # by name (a name holds no "/")
+        (( ${#named[@]} == 0 )) || mapfile -t sorted < <(for d in "${!named[@]}"; do printf "%s/%s\n" "$d" "${named[$d]}"; done | LC_ALL=C sort -t / -k1,1 | cut -d / -f 2-)
+        dd=yes after=()
+        for f in "$main" "${sorted[@]}"; do
+            sect= joined=
+            while IFS= read -r line || [[ -n $line ]]; do
+                # a comment inside a continued line is skipped, the line goes on
+                if [[ -n $joined && ${line#"${line%%[![:space:]]*}"} == [#\;]* ]]; then continue; fi
+                if [[ $line == *\\ ]]; then joined+="${line%\\} "; continue; fi
+                line=$joined$line joined=
+                line=${line#"${line%%[![:space:]]*}"}
+                [[ -z $line || $line == [#\;]* ]] && continue
+                if [[ $line == \[*\]* ]]; then sect=${line%%]*}]; continue; fi
+                [[ $sect == "[Unit]" && $line == *=* ]] || continue
+                key=${line%%=*} val=${line#*=}
+                key=${key%"${key##*[![:space:]]}"}
+                case $key in
+                    DefaultDependencies) dd=${val//[[:space:]]/} ;;
+                    After) set -f; after+=($val); set +f ;;
+                esac
+            done < "$f"
+        done
+    }
+    declare -A seen=()
+    checkunit() {
+        local u=$1 why=$2 f a dd after
+        [[ -z ${seen[$u]:-} ]] || return 0
+        seen[$u]=1
+        local want=$u
+        [[ $u != *@*.* ]] || want="$u or ${u%%@*}@.${u##*.}"
+        f=$(unitfile "$u") || fail "EXTENSION_RESTART_UNITS: the image has no ${sys#"$root"}/$want$why"
+        readunit "$u" "$f"
+        [[ ${dd,,} =~ ^(no|n|false|f|off|0)$ ]] \
+            || fail "EXTENSION_RESTART_UNITS: $u$why needs DefaultDependencies=no, or its start at boot waits for sysinit.target, which waits for the merge"
+        for a in "${after[@]}"; do
+            case $a in
+                local-fs-pre.target|local-fs.target|systemd-remount-fs.service) ;;
+                *) unitfile "$a" >/dev/null \
+                    || fail "EXTENSION_RESTART_UNITS: $u$why is ordered after $a, which is not in the image and may wait for the boot, which waits for the merge: the boot would hang"
+                   checkunit "$a" " (which $u is ordered after)" ;;
+            esac
+        done
+    }
+    for u in $RESTART; do checkunit "$u" ""; done
+'''
+
+
 # The image with the tools that build a sysext, built here from Containerfile's sysext stage once
 # for each version of that file, and printed
 [private]
@@ -27,8 +111,9 @@ _sysext-image:
 # ID=_any needs systemd 252 or later on the host.
 #
 # SYSEXT_NAME and SYSEXT_VERSION name it. SYSEXT_ARCH (x86-64, arm64, or empty for any) and
-# SYSEXT_ID (_any by default, for any distribution) with SYSEXT_VERSION_ID (needed unless _any)
-# say which hosts merge it. SYSEXT_RELOAD_MANAGER=1 has systemd reload its units after each merge
+# SYSEXT_ID (_any by default, for any distribution) with SYSEXT_VERSION_ID or SYSEXT_LEVEL (one needed
+# unless _any) say which hosts merge it: SYSEXT_LEVEL (0-9, a-z, '.', '_' & '-'), which the host's
+# os-release must hold too, such as a kernel's version for its modules. SYSEXT_RELOAD_MANAGER=1 has systemd reload its units after each merge
 # (systemd 255 or later), so the units the image brings are known. A reload starts none of them: one
 # wanted at boot is not started, as the merge comes after the boot's units are queued. So
 # SYSEXT_RESTART_UNITS, unit names separated by spaces, are (re)started after each merge or refresh
@@ -46,14 +131,16 @@ sysext out:
     set -euo pipefail
     fail() { echo "sysext: $*" >&2; exit 1; }
     name=${SYSEXT_NAME:-} version=${SYSEXT_VERSION:-} arch=${SYSEXT_ARCH:-}
-    id=${SYSEXT_ID:-_any} version_id=${SYSEXT_VERSION_ID:-}
+    id=${SYSEXT_ID:-_any} version_id=${SYSEXT_VERSION_ID:-} level=${SYSEXT_LEVEL:-}
     [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "SYSEXT_NAME must be letters, digits, '.', '_' or '-': '$name'"
     [[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ ]] || fail "SYSEXT_VERSION must be letters, digits, '.', '_', '+', '~' or '-': '$version'"
     [[ $arch =~ ^(x86-64|arm64)?$ ]] || fail "SYSEXT_ARCH is x86-64, arm64 or empty, not '$arch'"
     [[ $id =~ ^(_any|[a-z0-9._-]+)$ ]] || fail "SYSEXT_ID is _any or an os-release ID, not '$id'"
     [[ $version_id =~ ^[A-Za-z0-9._~-]*$ ]] || fail "SYSEXT_VERSION_ID is not an os-release VERSION_ID: '$version_id'"
-    [[ $id == _any || -n $version_id ]] || fail "SYSEXT_ID=$id needs SYSEXT_VERSION_ID, or the image merges on no host"
+    [[ $level =~ ^[a-z0-9._-]*$ ]] || fail "SYSEXT_LEVEL is not a SYSEXT_LEVEL (0-9, a-z, '.', '_' & '-'): '$level'"
+    [[ $id == _any || -n $version_id || -n $level ]] || fail "SYSEXT_ID=$id needs SYSEXT_VERSION_ID or SYSEXT_LEVEL, or the image merges on no host"
     [[ $id != _any || -z $version_id ]] || fail "SYSEXT_VERSION_ID means nothing with SYSEXT_ID=_any"
+    [[ $id != _any || -z $level ]] || fail "SYSEXT_LEVEL means nothing with SYSEXT_ID=_any: give the os-release ID"
     reload=${SYSEXT_RELOAD_MANAGER:-}
     [[ $reload =~ ^1?$ ]] || fail "SYSEXT_RELOAD_MANAGER is 1 or empty, not '$reload'"
     [[ ${SYSEXT_RESTART_UNITS:-} != *$'\n'* ]] || fail "SYSEXT_RESTART_UNITS: separate the units with spaces, on one line"
@@ -102,7 +189,7 @@ sysext out:
     image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _sysext-image)
     # label=disable, not :z, which would relabel the caller's files
     podman run --rm --security-opt label=disable "${mounts[@]}" \
-        -e NAME="$name" -e FILE="$file" -e ARCH="$arch" -e ID="$id" -e VERSION_ID="$version_id" -e EPOCH="$epoch" \
+        -e NAME="$name" -e FILE="$file" -e ARCH="$arch" -e ID="$id" -e VERSION_ID="$version_id" -e LEVEL="$level" -e EPOCH="$epoch" \
         -e RELOAD="$reload" -e RESTART="${restart[*]}" \
         "$image" bash -euo pipefail -c '
         fail() { echo "sysext: $*" >&2; exit 1; }
@@ -139,7 +226,7 @@ sysext out:
         [[ ! -e $root/usr/lib/os-release && ! -L $root/usr/lib/os-release ]] || fail "it holds /usr/lib/os-release, which would replace the host'"'"'s"
         [[ ! -e $root/usr/lib/extension-release.d ]] || fail "it holds /usr/lib/extension-release.d: the builder writes it"
         # owned by root in the image: a setuid or setgid file of another owner would gain root
-        suid=$(cd "$root" && find . \( -perm /4000 ! -user 0 \) -o \( -perm /2000 ! -group 0 \) -printf "/%P\n")
+        suid=$(cd "$root" && find . \( \( -perm /4000 ! -user 0 \) -o \( -perm /2000 ! -group 0 \) \) -printf "/%P\n")
         [[ -z $suid ]] || fail "setuid or setgid files not owned by root would become root'"'"'s: $(echo $suid)"
         # the label listing is one path per line, with spaces between fields
         odd=$(cd "$root" && find . -name "*[[:space:]\\\"]*" -printf "/%P\n" | head -5)
@@ -149,6 +236,7 @@ sysext out:
         {
             echo "ID=$ID"
             [[ -z $VERSION_ID ]] || echo "VERSION_ID=$VERSION_ID"
+            [[ -z $LEVEL ]] || echo "SYSEXT_LEVEL=$LEVEL"
             [[ -z $ARCH ]] || echo "ARCHITECTURE=$ARCH"
             echo "SYSEXT_SCOPE=system"
             [[ -z $RELOAD ]] || echo "EXTENSION_RELOAD_MANAGER=1"
@@ -160,82 +248,7 @@ sysext out:
         # Read as systemd reads it: [Unit] only, continued lines joined, the last DefaultDependencies=
         # wins and every After= adds (an empty one clears nothing), the image drop-ins after the file.
         sys=$root/usr/lib/systemd/system
-        unitfile() {
-            local u=$1
-            if [[ -f $sys/$u && ! -L $sys/$u ]]; then echo "$sys/$u"; return; fi
-            [[ $u == *@*.* ]] && u=${u%%@*}@.${u##*.}
-            [[ -f $sys/$u && ! -L $sys/$u ]] || return 1
-            echo "$sys/$u"
-        }
-        readunit() {
-            local u=$1 line joined key val sect d f
-            local main=$2
-            # most specific first: the unit, its template, its name cut at each "-", its type; of
-            # drop-ins of one name only the first counts, and they apply in order of name
-            local type=${u##*.} stem=${u%.*}
-            [[ $u != *@*.* ]] || stem=${u%%@*}
-            local dirs=("$sys/$u.d")
-            [[ $u != *@*.* ]] || dirs+=("$sys/$stem@.$type.d")
-            local inst=
-            [[ $u != *@*.* ]] || { inst=${u#*@}; inst=${inst%.*}; }
-            while [[ $stem == *-* ]]; do
-                stem=${stem%-*}
-                dirs+=("$sys/$stem-.$type.d")
-                [[ $u != *@*.* ]] || dirs+=("$sys/$stem-@$inst.$type.d" "$sys/$stem-@.$type.d")
-            done
-            dirs+=("$sys/$type.d")
-            local -A named=()
-            local sorted=()
-            for d in "${dirs[@]}"; do
-                for f in "$d"/*.conf; do
-                    [[ -z ${named[${f##*/}]:-} ]] || continue
-                    named[${f##*/}]=$f
-                done
-            done
-            # by name (a name holds no "/")
-            (( ${#named[@]} == 0 )) || mapfile -t sorted < <(for d in "${!named[@]}"; do printf "%s/%s\n" "$d" "${named[$d]}"; done | LC_ALL=C sort -t / -k1,1 | cut -d / -f 2-)
-            dd=yes after=()
-            for f in "$main" "${sorted[@]}"; do
-                sect= joined=
-                while IFS= read -r line || [[ -n $line ]]; do
-                    # a comment inside a continued line is skipped, the line goes on
-                    if [[ -n $joined && ${line#"${line%%[![:space:]]*}"} == [#\;]* ]]; then continue; fi
-                    if [[ $line == *\\ ]]; then joined+="${line%\\} "; continue; fi
-                    line=$joined$line joined=
-                    line=${line#"${line%%[![:space:]]*}"}
-                    [[ -z $line || $line == [#\;]* ]] && continue
-                    if [[ $line == \[*\]* ]]; then sect=${line%%]*}]; continue; fi
-                    [[ $sect == "[Unit]" && $line == *=* ]] || continue
-                    key=${line%%=*} val=${line#*=}
-                    key=${key%"${key##*[![:space:]]}"}
-                    case $key in
-                        DefaultDependencies) dd=${val//[[:space:]]/} ;;
-                        After) set -f; after+=($val); set +f ;;
-                    esac
-                done < "$f"
-            done
-        }
-        declare -A seen=()
-        checkunit() {
-            local u=$1 why=$2 f a dd after
-            [[ -z ${seen[$u]:-} ]] || return 0
-            seen[$u]=1
-            local want=$u
-            [[ $u != *@*.* ]] || want="$u or ${u%%@*}@.${u##*.}"
-            f=$(unitfile "$u") || fail "EXTENSION_RESTART_UNITS: the image has no /usr/lib/systemd/system/$want$why"
-            readunit "$u" "$f"
-            [[ ${dd,,} =~ ^(no|n|false|f|off|0)$ ]] \
-                || fail "EXTENSION_RESTART_UNITS: $u$why needs DefaultDependencies=no, or its start at boot waits for sysinit.target, which waits for the merge"
-            for a in "${after[@]}"; do
-                case $a in
-                    local-fs-pre.target|local-fs.target|systemd-remount-fs.service) ;;
-                    *) unitfile "$a" >/dev/null \
-                        || fail "EXTENSION_RESTART_UNITS: $u$why is ordered after $a, which is not in the image and may wait for the boot, which waits for the merge: the boot would hang"
-                       checkunit "$a" " (which $u is ordered after)" ;;
-                esac
-            done
-        }
-        for u in $RESTART; do checkunit "$u" ""; done
+        {{ _restart_units_check }}
         chmod 0644 "$root/$release"
         # the labels the targeted policy gives each path on a host
         tops=()
