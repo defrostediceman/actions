@@ -6,7 +6,7 @@ Each workflow uses these to start, then runs `just` recipes.
 | Action | What |
 |---|---|
 | `checkout` | Checks out the repository with git alone. Inputs: `ref`, `fetch-depth` (0 for all history, branches & tags), `persist-credentials`, `token`. Under `just act`, copies the code under test instead |
-| `setup-just` | Installs a hash-checked `just`, uncached, on x86_64 or aarch64 |
+| `setup-just` | Installs a hash-checked `just`, uncached, on x86_64 or aarch64, first on the PATH |
 | `release-tag` | On a push to `main`, works out the next version from the conventional commits since the last release (a breaking change is a major, or a minor before 1.0; `feat` a minor; `fix`, `perf`, `revert` & GitHub's Revert button a patch; anything else releases nothing), makes the annotated tag through the API, and starts `workflow` (default `release.yaml`; empty only tags) on it. Run again, it starts `workflow` on a tag that has no release and no run in progress; an older push run again releases nothing. A breaking change is a `!` in the title, or a `BREAKING CHANGE:` footer where the commit on `main` keeps its body. `floor` is the version to count from when there is no release yet, such as `v0.0.0`, or only older ones. Output: `tag`. Needs `fetch-depth: 0`, `contents: write` & `actions: write`. Under act, only says what it would release |
 | `verify-tag` | In a run started on a tag, fails unless the tag is a release's, annotated, on `main` and names the run's commit. Outputs: `tag`, `commit`. It takes no tag: a workflow that has a tag as an input uses these outputs, not the input. Needs `fetch-depth: 0`; skip it under act |
 | `rpm-sign` | Signs every RPM in `dir` with the shared post-quantum key, `key` (the `RPM_SIGNING_KEY` secret of a tag-only `release` environment), as rpm 6's v6 signatures, then checks each against [the published key](#rpm-signing-key): a key that is not its private half fails. `test: true` signs with a key made for the run, for dry runs & act. Any signature already there is replaced. Test signing is refused on a `v*` tag, unless under act. Runs `setup-podman` first, so only where that runs. Sign before the sums & Sigstore signatures, since it changes the files. The job needs `environment: release`, and a reusable workflow's caller must still pass the secret: one it does not pass is empty |
@@ -15,9 +15,11 @@ Each workflow uses these to start, then runs `just` recipes.
 | `setup-podman` | On a GitHub-hosted Ubuntu runner only, installs a current podman over Ubuntu's, for `sudo` too, and readies it for rootless use. `version` is `5`, the default, or `6`: the release pinned in [setup-podman/5](setup-podman/5/Containerfile) or [setup-podman/6](setup-podman/6/Containerfile), which Dependabot keeps current. It is the [static build](https://github.com/mgoltzsche/podman-static) with its own crun, conmon and network helpers, from its image on Docker Hub, pinned by digest and uncached, in `/usr/local`; to `/etc/containers` it adds only drop-ins, and it lets the host forward packets, which Docker stops. That build is a third party's, run as root. The release workflow builds and signs with it too, so that a release is made as its pull requests were. It has no quadlet, so units made from `.container` files do not work after it. Rootless: allows user namespaces, and writes `~/.config/containers/containers.conf` for cgroupfs and a file event log. Put it before any step that uses podman. Actions here that run podman themselves install it too, unless the job already has. Under act, changes nothing |
 | `lint` | Lints conventional commits with the [shared config](commitlint.config.mjs): `title`, such as the pull request's for a repository that squash-merges, or else every commit after `from` (all zeros: from the start) up to `to` (default `HEAD`), which needs `fetch-depth: 0`; merges are skipped. A `from` that is no commit fails. Runs `setup-podman` first, so only where that runs |
 
-The actions other than `checkout` and `setup-just` run recipes of [just/shared.just](just/shared.just) in the
-caller's workspace, always with the `just` that `setup-just` installs, which then stays first on the PATH for the later steps. An action's inputs reach its recipe as
-environment variables, never written into the command line.
+Each action first installs the `just` that `setup-just` does, with the same step, unless the job has that one already,
+and it then stays first on the PATH for the later steps. Each but `setup-just` runs a recipe of
+[just/shared.just](just/shared.just) in the caller's workspace with that `just`, never one the job has from elsewhere.
+There are no shell scripts here: the recipes hold the code. An action's inputs reach its recipe as environment
+variables, never written into the command line.
 
 ```yaml
 steps:
@@ -27,7 +29,7 @@ steps:
 ```
 
 Use `@main`: a change here reaches every repository at once, and `main` takes changes only through pull
-requests that pass CI. `just ci` lints the scripts and workflows.
+requests that pass CI. `just ci` lints the actions' shell steps and the workflows, and checks that each action installs `just` as `setup-just` does.
 
 A repository tags its releases with this workflow, and no release pull request or hand-made tag:
 

@@ -11,10 +11,48 @@ import 'just/shared.just'
 default:
     @just --list
 
-ci: shellcheck actionlint
+ci: shellcheck actionlint action-just
 
+# The actions' shell steps, as GitHub runs them
 shellcheck:
-    podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ shellcheck }} $(git ls-files '*.sh')
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$(mktemp -d)
+    trap 'rm -rf -- "$d"' EXIT
+    just _actions > "$d/actions"
+    mkdir "$d/steps"
+    while IFS=$'\t' read -r file i; do
+        jq -r --arg f "$file" --argjson i "$i" 'select(.file == $f) | .doc.runs.steps[$i].run' "$d/actions" > "$d/steps/${file%/action.yaml}-$i"
+    done < <(jq -r '.file as $f | .doc.runs.steps | to_entries[] | select(.value.run) | "\($f)\t\(.key)"' "$d/actions")
+    # the shared recipes that are bash scripts, such as checkout
+    for r in $(just --justfile just/shared.just --summary); do
+        body=$(just --justfile just/shared.just --show "$r" | awk -v r="$r" 'go { sub(/^    /, ""); print } $1 ~ "^" r "[: ]" { go = 1 }')
+        if [[ $body == "#!/usr/bin/env bash"* && $body != *"{{{{"* ]]; then
+            printf '%s\n' "$body" > "$d/steps/recipe-$r"
+        fi
+    done
+    cd "$d/steps"
+    podman run --rm -v "$d/steps:/src:ro,z" -w /src {{ shellcheck }} --shell=bash -- *
+
+# Each action here installs just with setup-just's step, word for word, first, & runs no other just
+action-just:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    actions=$(just _actions)
+    jq -se '[.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps | length] == [1]' <<<"$actions" >/dev/null \
+        || { echo "action-just: setup-just is not one step" >&2; exit 1; }
+    bad=$(jq -sr '(.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps[0]) as $step | .[]
+        | select(.doc.runs.steps[0] != $step) | .file' <<<"$actions")
+    [[ -z $bad ]] || { printf '%s\naction-just: these do not start with setup-just'"'"'s step\n' "$bad" >&2; exit 1; }
+    runs=$(jq -r '.file as $f | .doc.runs.steps[1:][].run // empty | split("\n")[] | "\($f): \(.)"' <<<"$actions")
+    bad=$(grep -E ': (.*[[:space:];|&(])?just[[:space:]]' <<<"$runs" || true)
+    [[ -z $bad ]] || { printf '%s\naction-just: these run a just of the job'"'"'s, not "$RUNNER_TEMP/just/just"\n' "$bad" >&2; exit 1; }
+    echo "action-just: ok"
+
+# Each action.yaml as a line of JSON, {file, doc}
+[private]
+_actions:
+    @podman run --rm --network=none -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ yq }} -o=json -I=0 '{"file": filename, "doc": .}' */action.yaml
 
 actionlint:
     podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ actionlint }}
@@ -813,7 +851,7 @@ test-release-workflow:
         sign: {attestations: "write", "id-token": "write"}, draft: {contents: "write"}, promote: {contents: "write"}}'
     holds "only sign has the release environment" "$release" '[.jobs | to_entries[] | select(.value.environment) | [.key, .value.environment]] == [["sign", "release"]]'
     holds "no secret named but sign's key" "$release" '[paths(strings) as $p | select(getpath($p) | test("secrets")) | [$p, getpath($p)]] == [[["jobs", "sign", "steps", 2, "with", "key"], "${{{{ secrets.RPM_SIGNING_KEY }}"], [["jobs", "sign", "steps", 4, "with", "key"], "${{{{ secrets.SUMS_SIGNING_KEY }}"]]'
-    holds "podman is readied for the steps that use it" "$step" '.runs.steps[0].if == "inputs.step == '"'"'sums'"'"' || inputs.step == '"'"'sums-sign'"'"' || inputs.step == '"'"'sign'"'"' || inputs.step == '"'"'dry-run'"'"'"'
+    holds "podman is readied for the steps that use it" "$step" '.runs.steps[1].if == "inputs.step == '"'"'sums'"'"' || inputs.step == '"'"'sums-sign'"'"' || inputs.step == '"'"'sign'"'"' || inputs.step == '"'"'dry-run'"'"'"'
     holds "which steps may be left out, & when" "$release" '(.jobs | map_values([.steps[].if])) == {
         verify: [null, null, null], check: [null, "inputs.lint", null, null, null], build: [null, null, null, null, null, null],
         sign: [null, null, "${{{{ !github.event.repository.private && hashFiles('"'"'release/*.rpm'"'"') != '"'"''"'"' }}", null,
@@ -821,7 +859,7 @@ test-release-workflow:
         draft: [null, null, null], promote: [null]}'
     holds "unsigned is for a private repository" "$release" '[.jobs[].steps[].with.unsigned // empty] == ["${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}", "${{{{ github.event.repository.private }}"]'
     for action in lint rpm-sign sysext release-step; do
-        holds "$action installs the podman it runs, with no key at hand" "$(json "$action/action.yaml")" '.runs.steps[0] | (.run | test("setup-podman install-podman")) and ((.env // {}) | tostring | test("key"; "i") | not)'
+        holds "$action installs the podman it runs, with no key at hand" "$(json "$action/action.yaml")" '.runs.steps[1] | (.run | test("setup-podman install-podman")) and ((.env // {}) | tostring | test("key"; "i") | not)'
     done
     holds "a release is checked & built with the podman pull requests use" "$release" '[.jobs | to_entries[] | .key as $j | .value.steps[] | select((.uses // "") | test("setup-podman")) | [$j, .with]] == [["check", null], ["build", null]]'
     holds "no checkout keeps a token" "$release" '[.jobs[].steps[] | select((.uses // "") | test("checkout")) | .with] | length == 4 and all(. == {"fetch-depth": 0})'
@@ -841,7 +879,7 @@ test-release-workflow:
     [[ "$group" == *'github.ref '* && "$(jq -c .jobs.promote.concurrency <<<"$release")" == "$group" && "$(jq -c .jobs.promote.concurrency <<<"$promote")" == "$group" ]] \
         || { echo "test-release-workflow: not so: drafts & promotions of a tag take turns" >&2; exit 1; }
     holds "promote.yaml takes its sums & no more than it needs" "$promote" '.permissions == {} and .jobs.promote.permissions == {contents: "write"} and (.jobs.promote.steps | length) == 1 and .jobs.promote.steps[0].with == {step: "promote", sums: "${{{{ inputs.sums }}"}'
-    holds "the step gives the token to those that need it" "$step" '.runs.steps[1].env.GH_TOKEN | contains("start") and contains("draft") and contains("promote") and (contains("sign") | not)'
+    holds "the step gives the token to those that need it" "$step" '.runs.steps[2].env.GH_TOKEN | contains("start") and contains("draft") and contains("promote") and (contains("sign") | not)'
     # the check job's own script, with stand-ins for just
     t=$(mktemp -d)
     trap 'rm -rf -- "$t"' EXIT
