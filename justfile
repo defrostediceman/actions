@@ -264,6 +264,10 @@ test-sysext:
         listing=$(unsquashfs -pf /dev/stdout /out/sysext-test-1.0.raw)
         grep -aq "^usr/share/sysext-test/data R " <<<"$listing"
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=fedora\nVERSION_ID=45\nSYSEXT_SCOPE=system'\'' ]]'
+    rm -f "$dir/out/sysext-test-1.0.raw"
+    sysext SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora SYSEXT_LEVEL=7.3.9-300.fc45.x86_64
+    inspect '
+        [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=fedora\nSYSEXT_LEVEL=7.3.9-300.fc45.x86_64\nSYSEXT_SCOPE=system'\'' ]]'
 
     # units of its own, which systemd loads after the merge & restarts
     unit=$'[Unit]\nDefaultDependencies=no\nAfter=local-fs.target sysext-test-dep.service\n'
@@ -335,6 +339,8 @@ test-sysext:
     install -D -m 0644 /dev/null "$dir/own/usr/lib/extension-release.d/extension-release.sysext-test"
     refuses "the builder writes it" SYSEXT_TREE="$dir/own"
     refuses "needs SYSEXT_VERSION_ID" SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora
+    refuses "is not an os-release SYSEXT_LEVEL" SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora SYSEXT_LEVEL=7.3.9-300.FC45
+    refuses "mean nothing with SYSEXT_ID=_any" SYSEXT_TREE="$dir/tree" SYSEXT_LEVEL=1
     refuses "not both or neither" SYSEXT_TREE="$dir/tree" SYSEXT_RPMS="$dir/rpms"
     refuses "not both or neither"
     refuses "SYSEXT_NAME must be" SYSEXT_TREE="$dir/tree" SYSEXT_NAME=../x

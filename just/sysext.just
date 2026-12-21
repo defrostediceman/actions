@@ -27,8 +27,9 @@ _sysext-image:
 # ID=_any needs systemd 252 or later on the host.
 #
 # SYSEXT_NAME and SYSEXT_VERSION name it. SYSEXT_ARCH (x86-64, arm64, or empty for any) and
-# SYSEXT_ID (_any by default, for any distribution) with SYSEXT_VERSION_ID (needed unless _any)
-# say which hosts merge it. SYSEXT_RELOAD_MANAGER=1 has systemd reload its units after each merge
+# SYSEXT_ID (_any by default, for any distribution) with SYSEXT_VERSION_ID or SYSEXT_LEVEL (one needed
+# unless _any) say which hosts merge it: SYSEXT_LEVEL, which the host's os-release must hold too, such as a
+# kernel's version for its modules, is checked in place of VERSION_ID. SYSEXT_RELOAD_MANAGER=1 has systemd reload its units after each merge
 # (systemd 255 or later), so the units the image brings are known. A reload starts none of them: one
 # wanted at boot is not started, as the merge comes after the boot's units are queued. So
 # SYSEXT_RESTART_UNITS, unit names separated by spaces, are (re)started after each merge or refresh
@@ -46,14 +47,15 @@ sysext out:
     set -euo pipefail
     fail() { echo "sysext: $*" >&2; exit 1; }
     name=${SYSEXT_NAME:-} version=${SYSEXT_VERSION:-} arch=${SYSEXT_ARCH:-}
-    id=${SYSEXT_ID:-_any} version_id=${SYSEXT_VERSION_ID:-}
+    id=${SYSEXT_ID:-_any} version_id=${SYSEXT_VERSION_ID:-} level=${SYSEXT_LEVEL:-}
     [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "SYSEXT_NAME must be letters, digits, '.', '_' or '-': '$name'"
     [[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ ]] || fail "SYSEXT_VERSION must be letters, digits, '.', '_', '+', '~' or '-': '$version'"
     [[ $arch =~ ^(x86-64|arm64)?$ ]] || fail "SYSEXT_ARCH is x86-64, arm64 or empty, not '$arch'"
     [[ $id =~ ^(_any|[a-z0-9._-]+)$ ]] || fail "SYSEXT_ID is _any or an os-release ID, not '$id'"
     [[ $version_id =~ ^[A-Za-z0-9._~-]*$ ]] || fail "SYSEXT_VERSION_ID is not an os-release VERSION_ID: '$version_id'"
-    [[ $id == _any || -n $version_id ]] || fail "SYSEXT_ID=$id needs SYSEXT_VERSION_ID, or the image merges on no host"
-    [[ $id != _any || -z $version_id ]] || fail "SYSEXT_VERSION_ID means nothing with SYSEXT_ID=_any"
+    [[ $level =~ ^[a-z0-9._-]*$ ]] || fail "SYSEXT_LEVEL is not an os-release SYSEXT_LEVEL (0-9, a-z, '.', '_' & '-'): '$level'"
+    [[ $id == _any || -n $version_id$level ]] || fail "SYSEXT_ID=$id needs SYSEXT_VERSION_ID or SYSEXT_LEVEL, or the image merges on no host"
+    [[ $id != _any || -z $version_id$level ]] || fail "SYSEXT_VERSION_ID & SYSEXT_LEVEL mean nothing with SYSEXT_ID=_any"
     reload=${SYSEXT_RELOAD_MANAGER:-}
     [[ $reload =~ ^1?$ ]] || fail "SYSEXT_RELOAD_MANAGER is 1 or empty, not '$reload'"
     [[ ${SYSEXT_RESTART_UNITS:-} != *$'\n'* ]] || fail "SYSEXT_RESTART_UNITS: separate the units with spaces, on one line"
@@ -102,7 +104,7 @@ sysext out:
     image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _sysext-image)
     # label=disable, not :z, which would relabel the caller's files
     podman run --rm --security-opt label=disable "${mounts[@]}" \
-        -e NAME="$name" -e FILE="$file" -e ARCH="$arch" -e ID="$id" -e VERSION_ID="$version_id" -e EPOCH="$epoch" \
+        -e NAME="$name" -e FILE="$file" -e ARCH="$arch" -e ID="$id" -e VERSION_ID="$version_id" -e LEVEL="$level" -e EPOCH="$epoch" \
         -e RELOAD="$reload" -e RESTART="${restart[*]}" \
         "$image" bash -euo pipefail -c '
         fail() { echo "sysext: $*" >&2; exit 1; }
@@ -149,6 +151,7 @@ sysext out:
         {
             echo "ID=$ID"
             [[ -z $VERSION_ID ]] || echo "VERSION_ID=$VERSION_ID"
+            [[ -z $LEVEL ]] || echo "SYSEXT_LEVEL=$LEVEL"
             [[ -z $ARCH ]] || echo "ARCHITECTURE=$ARCH"
             echo "SYSEXT_SCOPE=system"
             [[ -z $RELOAD ]] || echo "EXTENSION_RELOAD_MANAGER=1"
