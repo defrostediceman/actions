@@ -20,7 +20,10 @@ inputs:
     description: The os-release ID of hosts that merge it; _any for every distribution
     default: _any
   version-id:
-    description: The os-release VERSION_ID those hosts must have; needed unless id is _any
+    description: The os-release VERSION_ID those hosts must have; this or level is needed unless id is _any
+    default: ""
+  level:
+    description: "SYSEXT_LEVEL (0-9, a-z, '.', '_' & '-'), which the hosts' os-release must hold too, such as a kernel's version for its modules; this or version-id is needed unless id is _any"
     default: ""
   reload-manager:
     description: "true: systemd reloads its units after merging it, for an image with units of its own (systemd 255 or later); it starts none"
@@ -66,6 +69,7 @@ runs:
         SYSEXT_ARCH: ${{ inputs.arch }}
         SYSEXT_ID: ${{ inputs.id }}
         SYSEXT_VERSION_ID: ${{ inputs.version-id }}
+        SYSEXT_LEVEL: ${{ inputs.level }}
         SYSEXT_RELOAD_MANAGER: ${{ inputs.reload-manager == 'true' && '1' || '' }}
         SYSEXT_RESTART_UNITS: ${{ inputs.restart-units }}
       run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" setup-podman install-podman sysext "$OUT"'

@@ -1,0 +1,162 @@
+name: Ext
+description: Build a systemd-sysext or systemd-confext image, verity-signed, & publish it as a signed OCI artifact.
+inputs:
+  kind:
+    description: sysext, whose tree holds usr/ and/or opt/, or confext, whose tree holds etc/
+    default: sysext
+  name:
+    description: The extension's name, as in its extension-release
+    required: true
+  version:
+    description: Its version, as it appears in the file name
+    required: true
+  tree:
+    description: A directory of the files it holds
+    default: ""
+  packages:
+    description: "A sysext's packages, separated by spaces, installed with what they need onto base: only what they add ships"
+    default: ""
+  rpms:
+    description: RPM files or directories of them, separated by spaces, installed as packages are
+    default: ""
+  base:
+    description: "The bootc image packages go on, of the hosts that merge it (Fedora only): a localhost/ one is taken from podman's storage, not pulled"
+    default: ghcr.io/defrostediceman/fedora-bootc:45
+  arch:
+    description: "x86-64 or arm64 for one architecture's image, which it must be with packages: this runner's; empty for any"
+    default: ""
+  id:
+    description: The os-release ID of hosts that merge it; _any for every distribution
+    default: _any
+  version-id:
+    description: The os-release VERSION_ID those hosts must have; this or level is needed unless id is _any
+    default: ""
+  level:
+    description: "SYSEXT_LEVEL or CONFEXT_LEVEL (0-9, a-z, '.', '_' & '-'), which the hosts' os-release must hold too, such as a kernel's version for its modules"
+    default: ""
+  reload-manager:
+    description: "true: systemd reloads its units after merging it (systemd 255 or later); it starts none"
+    default: "false"
+  setuid:
+    description: "true lets the tree hold setuid or setgid files, owned by root; packages never may"
+    default: "false"
+  restart-units:
+    description: "Units of the image's, separated by spaces, started after each merge & stopped when it is unmerged (systemd 262 or later); each needs DefaultDependencies=no"
+    default: ""
+  file:
+    description: "The image's file name; default <name>-<version>[-<arch>].raw"
+    default: ""
+  out:
+    description: The directory the image is written to
+    default: dist
+  key:
+    description: The PEM private key that signs its verity root hash, such as a secret of a tag-only release environment
+    default: ""
+  cert:
+    description: The file of that key's certificate, which hosts trust in /usr/lib/verity.d
+    default: ""
+  test:
+    description: "true: sign, & publish, with keys made for the run instead, for dry runs & act: refused on any tag, & a test publish goes to a registry on localhost only"
+    default: "false"
+  repository:
+    description: "Publish to this repository, such as ghcr.io/OWNER/sysext-NAME, as an OCI artifact of the one file; empty publishes nothing"
+    default: ""
+  tags:
+    description: The tags moved to it, separated by spaces
+    default: latest
+  sigstore-key:
+    description: The private key that signs the artifact, as skopeo --sign-by-sigstore-private-key takes it
+    default: ""
+  sigstore-passphrase:
+    description: Its passphrase, if it has one
+    default: ""
+  sigstore-pub:
+    description: The file of its public key, which hosts & stowah check
+    default: ""
+  registry-user:
+    description: The registry's user
+    default: ${{ github.actor }}
+  registry-token:
+    description: "Its token, such as github.token with packages: write"
+    default: ""
+outputs:
+  image:
+    description: The path of the image
+    value: ${{ steps.build.outputs.image }}
+  roothash:
+    description: Its verity root hash
+    value: ${{ steps.build.outputs.roothash }}
+  cert:
+    description: The certificate it is signed for, the one made for the run under test
+    value: ${{ steps.sign.outputs.cert }}
+  digest:
+    description: The published artifact's digest
+    value: ${{ steps.publish.outputs.digest }}
+  reference:
+    description: The published artifact, by digest
+    value: ${{ steps.publish.outputs.reference }}
+runs:
+  using: composite
+  steps:
+    # setup-just's step, word for word: the pinned just, from this commit of these actions
+    - shell: bash
+      run: |
+        v=1.59.0 dir=$RUNNER_TEMP/just
+        case $(uname -m) in
+            x86_64) arch=x86_64 sum=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e ;;
+            aarch64) arch=aarch64 sum=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d ;;
+            *) echo "::error::no just for $(uname -m)"; exit 1 ;;
+        esac
+        if [[ $("$dir/just" --version 2>/dev/null) != "just $v" ]]; then
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 -o "$dir/just.tgz" "https://github.com/casey/just/releases/download/$v/just-$v-$arch-unknown-linux-musl.tar.gz"
+            echo "$sum  $dir/just.tgz" | sha256sum -c --quiet -
+            tar -xzf "$dir/just.tgz" -C "$dir" just
+            "$dir/just" --version
+        fi
+        echo "$dir" >> "$GITHUB_PATH"
+    - id: build
+      shell: bash
+      env:
+        OUT: ${{ inputs.out }}
+        EXT_KIND: ${{ inputs.kind }}
+        EXT_NAME: ${{ inputs.name }}
+        EXT_VERSION: ${{ inputs.version }}
+        EXT_TREE: ${{ inputs.tree }}
+        EXT_PACKAGES: ${{ inputs.packages }}
+        EXT_RPMS: ${{ inputs.rpms }}
+        EXT_BASE: ${{ inputs.base }}
+        EXT_ARCH: ${{ inputs.arch }}
+        EXT_ID: ${{ inputs.id }}
+        EXT_VERSION_ID: ${{ inputs.version-id }}
+        EXT_LEVEL: ${{ inputs.level }}
+        EXT_RELOAD_MANAGER: ${{ inputs.reload-manager == 'true' && '1' || '' }}
+        EXT_RESTART_UNITS: ${{ inputs.restart-units }}
+        EXT_SETUID: ${{ inputs.setuid == 'true' && '1' || '' }}
+        EXT_FILE: ${{ inputs.file }}
+      run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" setup-podman install-podman ext-build "$OUT"'
+    # apart from the build: only this step has the key
+    - id: sign
+      shell: bash
+      env:
+        IMAGE: ${{ steps.build.outputs.image }}
+        EXT_SIGNING_KEY: ${{ inputs.key }}
+        EXT_CERT: ${{ inputs.cert }}
+        EXT_SIGN_TEST: ${{ inputs.test == 'true' && '1' || '' }}
+      run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" ext-sign "$IMAGE"'
+    - id: publish
+      if: inputs.repository != ''
+      shell: bash
+      env:
+        IMAGE: ${{ steps.build.outputs.image }}
+        EXT_REPOSITORY: ${{ inputs.repository }}
+        EXT_TAGS: ${{ inputs.tags }}
+        EXT_SIGSTORE_KEY: ${{ inputs.sigstore-key }}
+        EXT_SIGSTORE_PASSPHRASE: ${{ inputs.sigstore-passphrase }}
+        EXT_SIGSTORE_PUB: ${{ inputs.sigstore-pub }}
+        # only an image signed for this certificate is published
+        EXT_CERT: ${{ steps.sign.outputs.cert }}
+        EXT_PUBLISH_TEST: ${{ inputs.test == 'true' && '1' || '' }}
+        EXT_REGISTRY_USER: ${{ inputs.registry-user }}
+        EXT_REGISTRY_TOKEN: ${{ inputs.registry-token }}
+      run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" ext-publish "$IMAGE"'

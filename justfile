@@ -3,6 +3,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 busybox := "docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 shellcheck := "docker.io/koalaman/shellcheck:v0.11.0@sha256:b9389b73c8f26f710a7171cb7d8848a34a9c1e07a7865e727c9ec4ce99f9a83f"
 yq := "docker.io/mikefarah/yq:4.55.1@sha256:81391c62d49cfc1a6be02521edecf1ad096122868317d933d8e6b4fac43aa8e9"
+registry_image := shell(_pin, justfile_directory() / "Containerfile", "registry")
 actionlint := "docker.io/rhysd/actionlint:1.7.8@sha256:2e7e9ce013f9594aa06aaa5194070a6398bd07bd95f78d6ea3cb9bcee36ce90c"
 
 import 'just/shared.just'
@@ -264,6 +265,10 @@ test-sysext:
         listing=$(unsquashfs -pf /dev/stdout /out/sysext-test-1.0.raw)
         grep -aq "^usr/share/sysext-test/data R " <<<"$listing"
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=fedora\nVERSION_ID=45\nSYSEXT_SCOPE=system'\'' ]]'
+    rm -f "$dir/out/sysext-test-1.0.raw"
+    sysext SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora SYSEXT_LEVEL=7.3.9-300.fc45.x86_64
+    inspect '
+        [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=fedora\nSYSEXT_LEVEL=7.3.9-300.fc45.x86_64\nSYSEXT_SCOPE=system'\'' ]]'
 
     # units of its own, which systemd loads after the merge & restarts
     unit=$'[Unit]\nDefaultDependencies=no\nAfter=local-fs.target sysext-test-dep.service\n'
@@ -334,7 +339,10 @@ test-sysext:
     refuses "only /usr and /opt merge" SYSEXT_TREE="$dir/etc-tree"
     install -D -m 0644 /dev/null "$dir/own/usr/lib/extension-release.d/extension-release.sysext-test"
     refuses "the builder writes it" SYSEXT_TREE="$dir/own"
-    refuses "needs SYSEXT_VERSION_ID" SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora
+    refuses "needs SYSEXT_VERSION_ID or SYSEXT_LEVEL" SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora
+    refuses "is not a SYSEXT_LEVEL" SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora SYSEXT_LEVEL=7.3.9-300.FC45
+    refuses "is not a SYSEXT_LEVEL" SYSEXT_TREE="$dir/tree" SYSEXT_ID=fedora SYSEXT_LEVEL=6.1+x
+    refuses "SYSEXT_LEVEL means nothing with SYSEXT_ID=_any" SYSEXT_TREE="$dir/tree" SYSEXT_LEVEL=1
     refuses "not both or neither" SYSEXT_TREE="$dir/tree" SYSEXT_RPMS="$dir/rpms"
     refuses "not both or neither"
     refuses "SYSEXT_NAME must be" SYSEXT_TREE="$dir/tree" SYSEXT_NAME=../x
@@ -344,6 +352,9 @@ test-sysext:
     install -D -m 0644 /dev/null "$dir/space/usr/share/a b"
     refuses "paths with spaces" SYSEXT_TREE="$dir/space"
     refuses "would become root" SYSEXT_RPMS="$dir/sgid"
+    install -d -m 0777 "$dir/nonroot/usr/bin"
+    podman run --rm --user 1000:1000 --security-opt label=disable -v "$dir/nonroot:/t" {{ fedora_image }} install -m 4755 /dev/null /t/usr/bin/x
+    refuses "would become root" SYSEXT_TREE="$dir/nonroot"
     mkdir -p "$dir/dup/a" "$dir/dup/b"
     cp "$dir/rpms/"*.rpm "$dir/dup/a/"; cp "$dir/rpms/"*.rpm "$dir/dup/b/"
     refuses "two RPMs named" SYSEXT_RPMS="$dir/dup/a $dir/dup/b"
@@ -361,10 +372,345 @@ test-sysext-merge image:
     target=/run/extensions/$(basename "{{ image }}")
     sudo install -D -m 0644 "{{ image }}" "$target"
     trap 'sudo systemd-sysext unmerge || true; sudo rm -f "$target"' EXIT
-    sudo systemd-sysext refresh
+    systemctl --version | head -n 1
+    if ! sudo SYSTEMD_LOG_LEVEL=debug timeout 120 systemd-sysext refresh > /tmp/ext-merge.log 2>&1; then
+        tail -n 60 /tmp/ext-merge.log >&2; echo "test-ext-merge: the refresh failed or hung" >&2; exit 1
+    fi
     systemd-sysext status
     [[ $(/usr/bin/sysext-test-hello) == sysext-test-ok ]]
     echo "test-sysext-merge: ok"
+
+# Run in CI: ext-build builds a sysext from a tree to the same bytes twice, a confext, & a sysext of a package
+# with a tree, & refuses what would not merge; ext-sign signs them & refuses what it should; ext-publish pushes a
+# signed one to a registry on localhost, which a fetch as stowah's takes with its key & no other, & refuses an
+# unsigned one. With sudo (GitHub's runners, or EXT_TEST_SUDO=1), systemd-dissect also mounts each under the
+# signed image policy with the certificate trusted, & refuses one unsigned or signed by another.
+test-ext:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d)
+    registry=
+    trap '[[ -z $registry ]] || podman rm -f "$registry" >/dev/null; podman unshare rm -rf -- "$dir"' EXIT
+    shared() { just --justfile just/shared.just --working-directory . "$@"; }
+    build() { env SOURCE_DATE_EPOCH=1700000000 EXT_VERSION=1.0 "$@" just --justfile just/shared.just --working-directory . ext-build "$dir/out"; }
+    refuses() {
+        local why=$1 out; shift
+        if out=$("$@" 2>&1); then echo "test-ext: accepted $why" >&2; exit 1; fi
+        grep -q -- "$why" <<<"$out" || { echo "test-ext: refused, but not for $why: $out" >&2; exit 1; }
+    }
+    case $(uname -m) in x86_64) native=x86-64 other=arm64 ;; aarch64) native=arm64 other=x86-64 ;; esac
+    image=$(just --justfile just/shared.just _ext-image)
+
+    # from a tree, the same bytes twice
+    install -D -m 0755 /dev/stdin "$dir/sx/usr/bin/ext-test-hello" <<< $'#!/bin/sh\necho ext-test-ok'
+    ln -s ext-test-hello "$dir/sx/usr/bin/ext-test-soft"
+    head -c 2000000 /dev/urandom > "$dir/sx/usr/bin/ext-test-data"
+    build EXT_NAME=ext-test EXT_TREE="$dir/sx"
+    a=$(sha256sum < "$dir/out/ext-test-1.0.raw")
+    build EXT_NAME=ext-test EXT_TREE="$dir/sx" >/dev/null
+    [[ $(sha256sum < "$dir/out/ext-test-1.0.raw") == "$a" ]] || { echo "test-ext: not reproducible" >&2; exit 1; }
+    mv "$dir/out/ext-test-1.0.raw" "$dir/out/ext-test_1.0_$native.raw"
+
+    # a confext, with a unit restarted after each merge
+    u=$dir/cx/etc/systemd/system
+    install -D -m 0644 /dev/stdin "$dir/cx/etc/ext-test/hello.conf" <<< "hello"
+    install -D -m 0644 /dev/stdin "$u/ext-test.service" <<< $'[Unit]\nDefaultDependencies=no\nAfter=local-fs.target\n[Service]\nExecStart=/usr/bin/true'
+    build EXT_KIND=confext EXT_NAME=ext-conf EXT_TREE="$dir/cx" EXT_RELOAD_MANAGER=1 EXT_RESTART_UNITS=ext-test.service
+
+    # a package & its tree, for this machine
+    install -D -m 0644 /dev/stdin "$dir/px/usr/share/ext-test/extra" <<< "extra"
+    build EXT_NAME=ext-pkg EXT_ARCH="$native" EXT_PACKAGES=tree EXT_TREE="$dir/px" EXT_ID=fedora EXT_VERSION_ID=45
+    podman tag ghcr.io/defrostediceman/fedora-bootc:45 localhost/ext-test-base:45
+    build EXT_NAME=ext-local EXT_ARCH="$native" EXT_PACKAGES=tree EXT_BASE=localhost/ext-test-base:45 >/dev/null \
+        || { podman rmi localhost/ext-test-base:45 >/dev/null; echo "test-ext: a local base does not build" >&2; exit 1; }
+    podman rmi localhost/ext-test-base:45 >/dev/null
+    refuses "is not in this user's podman storage" build EXT_NAME=bad EXT_ARCH="$native" EXT_PACKAGES=tree EXT_BASE=localhost/ext-test-base:45
+
+    # the files of each, as a host reads them
+    podman run --rm --security-opt label=disable --device /dev/fuse --cap-add SYS_ADMIN -v "$dir/out:/out:ro" -e NATIVE="$native" \
+        "$image" bash -euo pipefail -c '
+        look() {
+            local off
+            off=$(sfdisk --json "/out/$1" | jq ".partitiontable as \$t | \$t.partitions[0].start * \$t.sectorsize")
+            mkdir -p "/m/$1"
+            erofsfuse --offset="$off" "/out/$1" "/m/$1" >/tmp/fuse.log 2>&1 || { cat /tmp/fuse.log >&2; echo "test-ext: $1 does not mount at $off" >&2; exit 1; }
+        }
+        look "ext-test_1.0_$NATIVE.raw"; look ext-conf-1.0.raw; look "ext-pkg-1.0-$NATIVE.raw"
+        s=/m/ext-test_1.0_$NATIVE.raw c=/m/ext-conf-1.0.raw p=/m/ext-pkg-1.0-$NATIVE.raw
+        fail() { echo "test-ext: $*" >&2; exit 1; }
+        [[ $("$s/usr/bin/ext-test-hello") == ext-test-ok && $(readlink "$s/usr/bin/ext-test-soft") == ext-test-hello ]] || fail "the sysext lost its files"
+        [[ $(< "$s/usr/lib/extension-release.d/extension-release.ext-test") == $'\''ID=_any\nSYSEXT_SCOPE=system'\'' ]] || fail "the sysext release"
+        [[ $(< "$c/etc/extension-release.d/extension-release.ext-conf") == $'\''ID=_any\nCONFEXT_SCOPE=system\nEXTENSION_RELOAD_MANAGER=1\nEXTENSION_RESTART_UNITS=ext-test.service'\'' ]] \
+            || fail "the confext release: $(< "$c/etc/extension-release.d/extension-release.ext-conf")"
+        [[ $(ls -A "$c") == etc && $(< "$c/etc/ext-test/hello.conf") == hello ]] || fail "the confext holds: $(ls -A "$c")"
+        [[ $(< "$p/usr/lib/extension-release.d/extension-release.ext-pkg") == "ID=fedora"$'\''\n'\''"VERSION_ID=45"$'\''\n'\''"ARCHITECTURE=$NATIVE"$'\''\n'\''"SYSEXT_SCOPE=system" ]] \
+            || fail "the package sysext release: $(< "$p/usr/lib/extension-release.d/extension-release.ext-pkg")"
+        # the package & the tree, but nothing the base has, no package database & no /etc
+        [[ -x $p/usr/bin/tree && $(< "$p/usr/share/ext-test/extra") == extra && $(ls -A "$p") == usr ]] || fail "the package sysext holds: $(cd "$p" && find . ! -type d)"
+        [[ ! -e $p/usr/bin/bash && ! -e $p/usr/lib/sysimage/rpm && ! -e $p/usr/share/rpm ]] || fail "the package sysext holds the base: $(cd "$p" && find . ! -type d)"
+        for m in /m/*; do fusermount3 -u "$m"; done'
+
+    # what would not merge, or merge nowhere
+    install -D -m 0644 /dev/null "$dir/etc-tree/etc/x.conf"
+    install -D -m 0644 /dev/null "$dir/etc-tree/usr/share/x"
+    refuses "only /usr and /opt merge" build EXT_NAME=bad EXT_TREE="$dir/etc-tree"
+    refuses "only /etc merge" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/etc-tree"
+    install -D -m 0644 /dev/null "$dir/osr/etc/os-release"
+    refuses "would replace the host" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/osr"
+    install -D -m 0644 /dev/null "$dir/own/etc/extension-release.d/extension-release.bad"
+    refuses "the builder writes it" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/own"
+    install -D -m 0644 /dev/null "$dir/space/usr/share/a b"
+    refuses "paths with spaces" build EXT_NAME=bad EXT_TREE="$dir/space"
+    install -D -m 4755 /dev/null "$dir/suidtree/usr/bin/x"
+    refuses "set EXT_SETUID=1 if they are meant to" build EXT_NAME=bad EXT_TREE="$dir/suidtree"
+    build EXT_NAME=ext-suid EXT_TREE="$dir/suidtree" EXT_SETUID=1 >/dev/null
+    install -d -m 0777 "$dir/nonroot/usr/bin"
+    podman run --rm --user 1000:1000 --security-opt label=disable -v "$dir/nonroot:/t" {{ fedora_image }} install -m 4755 /dev/null /t/usr/bin/x
+    refuses "would become root" build EXT_NAME=bad EXT_TREE="$dir/nonroot" EXT_SETUID=1
+    install -D -m 0644 /dev/null "$dir/vd/etc/verity.d/x.crt"
+    refuses "/etc/verity.d, which would change what the host trusts" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/vd"
+    install -D -m 0644 /dev/null "$dir/vdu/usr/lib/verity.d/x.crt"
+    refuses "/usr/lib/verity.d, which would change what the host trusts" build EXT_NAME=bad EXT_TREE="$dir/vdu"
+    install -D -m 0644 /dev/stdin "$dir/pol/usr/lib/systemd/sysext.conf.d/x.conf" <<< $'[SysExt]\nImagePolicy=*'
+    refuses "/usr/lib/systemd/sysext.conf.d, which would change what the host trusts or merges" build EXT_NAME=bad EXT_TREE="$dir/pol"
+    install -D -m 0644 /dev/null "$dir/polc/etc/systemd/confext.conf"
+    refuses "/etc/systemd/confext.conf, which would change" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/polc"
+    install -D -m 0644 /dev/stdin "$dir/dropin/usr/lib/systemd/system/systemd-sysext.service.d/x.conf" <<< $'[Service]\nEnvironment=SYSTEMD_DISSECT_VERITY_SIGNATURE=0'
+    refuses "/usr/lib/systemd/system/systemd-sysext.service.d, which would change" build EXT_NAME=bad EXT_TREE="$dir/dropin"
+    install -D -m 0644 /dev/null "$dir/dropinc/etc/systemd/system/systemd-confext-sysroot.service.d/x.conf"
+    refuses "/etc/systemd/system/systemd-confext-sysroot.service.d, which would change" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/dropinc"
+    for d in usr/lib/systemd/system/systemd-sysext@.service.d usr/lib/systemd/system/systemd-sysext.socket.d \
+        usr/lib/systemd/system/systemd-sysext-.service.d usr/lib/systemd/system/systemd-.service.d \
+        usr/lib/systemd/system/service.d usr/lib/systemd/system.conf.d usr/lib/systemd/system/systemd-sysext-initrd.service \
+        usr/lib/systemd/system/socket.d usr/lib/systemd/system/systemd-.socket.d \
+        usr/lib/systemd/system/systemd-sysupdate-notify-sysext.socket.d usr/lib/systemd/system/systemd-sysupdate-notify-sysext@.service \
+        usr/lib/systemd/system/systemd-sysupdate-.service.d usr/lib/systemd/system/systemd-sysupdate-notify-.socket.d \
+        usr/lib/systemd/system/systemd-sysupdate-notify-sysext-.service.d; do
+        rm -rf "$dir/dropins" && install -D -m 0644 /dev/null "$dir/dropins/$d/x.conf"
+        refuses "/$d, which would change" build EXT_NAME=bad EXT_TREE="$dir/dropins"
+    done
+    for d in etc/systemd/system/systemd-confext-.service.d etc/systemd/system/service.d etc/systemd/system.conf.d \
+        etc/systemd/system/systemd-confext@.service.d etc/systemd/system/socket.d etc/systemd/system/systemd-.socket.d \
+        etc/systemd/system/systemd-sysupdate-notify-sysext@.service.d etc/systemd/system/systemd-sysupdate-.socket.d; do
+        rm -rf "$dir/dropins" && install -D -m 0644 /dev/null "$dir/dropins/$d/x.conf"
+        refuses "/$d, which would change" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/dropins"
+    done
+    refuses "EXT_LEVEL is not a SYSEXT_LEVEL" build EXT_NAME=bad EXT_TREE="$dir/sx" EXT_ID=fedora EXT_LEVEL=7.3.9-300.FC45
+    refuses "EXT_VERSION_ID is not an os-release VERSION_ID" build EXT_NAME=bad EXT_TREE="$dir/sx" EXT_ID=fedora EXT_VERSION_ID='45~1'
+    install -D -m 0644 /dev/null "$dir/both/usr/bin/tree"
+    refuses "both the tree & the packages ship: /usr/bin/tree" build EXT_NAME=bad EXT_ARCH="$native" EXT_PACKAGES=tree EXT_TREE="$dir/both"
+    refuses "packages go in a sysext" build EXT_KIND=confext EXT_NAME=bad EXT_PACKAGES=tree
+    refuses "set EXT_ARCH=$native" build EXT_NAME=bad EXT_ARCH="$other" EXT_PACKAGES=tree
+    refuses "is no package name" build EXT_NAME=bad EXT_ARCH="$native" EXT_PACKAGES='tree;id'
+    refuses "EXT_KIND is sysext or confext" build EXT_KIND=portable EXT_NAME=bad EXT_TREE="$dir/sx"
+    refuses "EXT_NAME must be" build EXT_NAME=../x EXT_TREE="$dir/sx"
+    refuses "EXT_FILE must be" build EXT_NAME=x EXT_FILE=x.img EXT_TREE="$dir/sx"
+    refuses "give EXT_TREE, EXT_PACKAGES or EXT_RPMS" build EXT_NAME=x
+    refuses "needs EXT_VERSION_ID" build EXT_NAME=x EXT_ID=fedora EXT_TREE="$dir/sx"
+    refuses "is no unit name" build EXT_KIND=confext EXT_NAME=x EXT_TREE="$dir/cx" EXT_RESTART_UNITS='a;b.service'
+    install -D -m 0644 /dev/stdin "$dir/late/etc/systemd/system/late.service" <<< $'[Unit]\nAfter=local-fs.target'
+    refuses "late.service needs DefaultDependencies=no" build EXT_KIND=confext EXT_NAME=x EXT_TREE="$dir/late" EXT_RESTART_UNITS=late.service
+    refuses "the image has no /etc/systemd/system/other.service" build EXT_KIND=confext EXT_NAME=x EXT_TREE="$dir/cx" EXT_RESTART_UNITS=other.service
+    # a setuid root file, & a setgid file of the tty group, which the base lists in /usr/lib/group only, not /etc
+    mkdir "$dir/suid" "$dir/sgid" "$dir/up"
+    podman run --rm --security-opt label=disable -v "$dir/suid:/suid" -v "$dir/sgid:/sgid" -v "$dir/up:/up" {{ fedora_image }} bash -euo pipefail -c '
+        dnf -q install -y rpm-build >/dev/null
+        for p in tzdata:9999: ext-up:1:tzdata; do
+            IFS=: read -r n v r <<< "$p"
+            printf "%s\n" "Name: $n" "Version: $v" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
+                ${r:+"Requires: $r >= 9999"} "%description" "test" "%install" "install -D -m 0644 /dev/null %{buildroot}/usr/share/ext-up/$n" \
+                "%files" "/usr/share/ext-up/$n" > /tmp/$n.spec
+            rpmbuild -bb --define "_rpmdir /tmp/$n" /tmp/$n.spec >/dev/null 2>&1
+            cp /tmp/$n/noarch/*.rpm /up/
+        done
+        for p in suid:4755,root,root sgid:2755,root,tty; do
+            n=${p%%:*}
+            printf "%s\n" "Name: ext-$n" "Version: 1" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
+                "%description" "test" "%install" "install -D -m 0755 /dev/null %{buildroot}/usr/bin/ext-$n" \
+                "%files" "%attr(${p#*:}) /usr/bin/ext-$n" > /tmp/$n.spec
+            rpmbuild -bb --define "_rpmdir /tmp/$n" /tmp/$n.spec >/dev/null 2>&1
+            cp /tmp/$n/noarch/*.rpm /$n/
+        done'
+    refuses "the packages install setuid or setgid files" build EXT_NAME=bad EXT_ARCH="$native" EXT_RPMS="$dir/suid"
+    refuses "upgrade or remove what the base holds, which a sysext cannot" build EXT_NAME=bad EXT_ARCH="$native" EXT_RPMS="$dir/up"
+    # rpm drops the bit, rather than give the file to root
+    build EXT_NAME=ext-sgid EXT_ARCH="$native" EXT_RPMS="$dir/sgid" || { echo "test-ext: the setgid RPM did not build" >&2; exit 1; }
+    podman run --rm --security-opt label=disable --device /dev/fuse --cap-add SYS_ADMIN -v "$dir/out:/out:ro" -e F="ext-sgid-1.0-$native.raw" \
+        "$image" bash -euo pipefail -c '
+        off=$(sfdisk --json "/out/$F" | jq ".partitiontable as \$t | \$t.partitions[0].start * \$t.sectorsize")
+        mkdir /m
+        erofsfuse --offset="$off" "/out/$F" /m >/tmp/fuse.log 2>&1 || { cat /tmp/fuse.log >&2; echo "test-ext: $F does not mount at $off" >&2; exit 1; }
+        [[ $(stat -c %a /m/usr/bin/ext-sgid) == 755 ]] || { echo "test-ext: /usr/bin/ext-sgid is $(stat -c %a:%G /m/usr/bin/ext-sgid)" >&2; exit 1; }
+        fusermount3 -u /m' || { echo "test-ext: the setgid image does not check" >&2; exit 1; }
+
+    # signed with a key & its certificate, & not twice or with another key
+    mkdir "$dir/keys"
+    for k in one two; do
+        openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/keys/$k.key" -out "$dir/keys/$k.crt" -days 1 -subj "/CN=ext test $k" 2>/dev/null
+    done
+    cp "$dir/out/ext-conf-1.0.raw" "$dir/out/ext-conf-other.raw"
+    cp "$dir/out/ext-conf-1.0.raw" "$dir/out/ext-conf-unsigned.raw"
+    sign() { env EXT_SIGNING_KEY="$(<"$dir/keys/$1.key")" EXT_CERT="$dir/keys/$2.crt" just --justfile just/shared.just --working-directory . ext-sign "$3"; }
+    for f in "ext-test_1.0_$native.raw" ext-conf-1.0.raw "ext-pkg-1.0-$native.raw"; do sign one one "$dir/out/$f"; done
+    sign two two "$dir/out/ext-conf-other.raw"
+    refuses "is signed already" sign one one "$dir/out/ext-conf-1.0.raw"
+    refuses "is not the key of the certificate" sign two one "$dir/out/ext-conf-unsigned.raw"
+    refuses "EXT_SIGNING_KEY is not set" env EXT_SIGNING_KEY= just --justfile just/shared.just --working-directory . ext-sign "$dir/out/ext-conf-unsigned.raw"
+    refuses "test signing refused" env EXT_SIGN_TEST=1 GITHUB_REF=refs/tags/v1.0.0 ACT=true just --justfile just/shared.just --working-directory . ext-sign "$dir/out/ext-conf-unsigned.raw"
+    refuses "test signing refused" env EXT_SIGN_TEST=1 GITHUB_REF=refs/tags/nightly just --justfile just/shared.just --working-directory . ext-sign "$dir/out/ext-conf-unsigned.raw"
+    cp "$dir/out/ext-conf-unsigned.raw" "$dir/out/ext-conf-test.raw"
+    env EXT_SIGN_TEST=1 just --justfile just/shared.just --working-directory . ext-sign "$dir/out/ext-conf-test.raw" >/dev/null
+
+    # as a host merges it: with sudo only
+    if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${ACT:-}" != true ]] || [[ "${EXT_TEST_SUDO:-}" == 1 ]]; then
+        podman save -q "$image" | sudo podman load -q >/dev/null
+        sudo podman run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$dir/out:/out:ro" -v "$dir/keys/one.crt:/one.crt:ro" \
+            -e NATIVE="$native" "$image" bash -euo pipefail -c '
+            mkdir -p /run/verity.d /m && cp /one.crt /run/verity.d/
+            mounts() { systemd-dissect --image-policy="$1" --read-only --mount "/out/$2" /m >/tmp/err 2>&1 && systemd-dissect --umount /m; }
+            sys="root=signed+absent:usr=signed+absent" conf="root=signed+absent"
+            for f in "ext-test_1.0_$NATIVE.raw" "ext-pkg-1.0-$NATIVE.raw"; do mounts "$sys" "$f" || { cat /tmp/err; exit 1; }; done
+            mounts "$conf" ext-conf-1.0.raw || { cat /tmp/err; exit 1; }
+            for f in ext-conf-other.raw ext-conf-unsigned.raw ext-conf-test.raw; do
+                if mounts "$conf" "$f"; then echo "test-ext: $f mounted under the signed policy" >&2; exit 1; fi
+            done
+            systemd-dissect --read-only --mount /out/ext-conf-1.0.raw /m
+            [[ $(getfattr -h --absolute-names --only-values -n security.selinux /m | tr -d "\0") == system_u:object_r:root_t:s0 ]]
+            [[ $(getfattr -h --absolute-names --only-values -n security.selinux /m/etc/ext-test/hello.conf | tr -d "\0") == system_u:object_r:etc_t:s0 ]]
+            systemd-dissect --umount /m
+            echo "test-ext: signed images mount under the signed policy; unsigned & other signers do not"'
+        sudo podman rmi -f "$image" >/dev/null
+    else
+        echo "test-ext: not mounted as a host would without sudo: set EXT_TEST_SUDO=1"
+    fi
+
+    # published, & fetched as stowah fetches it
+    registry=ext-test-registry-$$
+    podman run -d --rm --name "$registry" -p 127.0.0.1::5000 {{ registry_image }} >/dev/null
+    port=$(podman port "$registry" 5000 | cut -d: -f2)
+    repo=localhost:$port/test/confext-ext-conf
+    publish() {
+        local f=$dir/out/ext-conf-1.0.raw
+        if [[ $1 == /* ]]; then f=$1; shift; fi
+        env EXT_REPOSITORY="$repo" EXT_TLS_VERIFY=false EXT_CERT="$dir/keys/one.crt" "$@" just --justfile just/shared.just --working-directory . ext-publish "$f"
+    }
+    for ((i = 0; i < 30; i++)); do curl -fs "http://localhost:$port/v2/" >/dev/null && break; sleep 1; done
+    out=$(publish EXT_PUBLISH_TEST=1 EXT_TAGS="1.0 latest" GITHUB_OUTPUT="$dir/gh-out")
+    echo "$out"
+    pub=$(sed -n 's/^pub=//p' "$dir/gh-out") digest=$(sed -n 's/^digest=//p' "$dir/gh-out")
+    refuses "is not signed: run ext-sign first" publish "$dir/out/ext-conf-unsigned.raw" EXT_PUBLISH_TEST=1 EXT_TAGS=x
+    refuses "is signed for another certificate than EXT_CERT" publish "$dir/out/ext-conf-other.raw" EXT_PUBLISH_TEST=1 EXT_TAGS=x
+    refuses "is signed for another certificate than EXT_CERT" publish "$dir/out/ext-conf-test.raw" EXT_PUBLISH_TEST=1 EXT_TAGS=x
+    refuses "EXT_CERT, the certificate hosts trust, is not set" publish EXT_PUBLISH_TEST=1 EXT_TAGS=x EXT_CERT=
+    # the same partitions, so the same root hash, over data that is not what was signed: in the first block, which the
+    # hash tree covers, unlike the padding after the file system
+    cp "$dir/out/ext-conf-1.0.raw" "$dir/out/ext-conf-bad.raw"
+    podman run --rm --network=none --security-opt label=disable -v "$dir/out:/out" "$image" bash -euo pipefail -c '
+        off=$(sfdisk --json /out/ext-conf-bad.raw | jq "[.partitiontable.partitions[] | select(.name | test(\"^root-(x86-64|arm64)$\"))][0].start")
+        printf X | dd of=/out/ext-conf-bad.raw bs=1 seek=$((off * 512 + 100)) conv=notrunc status=none'
+    refuses "the verity hash tree of ext-conf-bad.raw is not its data" publish "$dir/out/ext-conf-bad.raw" EXT_PUBLISH_TEST=1 EXT_TAGS=x
+    refuses "for a registry on localhost only" publish EXT_PUBLISH_TEST=1 EXT_TAGS=x EXT_REPOSITORY=ghcr.io/x/y
+    refuses "a test key publishes to a registry on localhost only" publish EXT_PUBLISH_TEST=1 EXT_TAGS=x EXT_REPOSITORY=ghcr.io/x/y EXT_TLS_VERIFY=true
+    refuses "test signing refused" publish EXT_PUBLISH_TEST=1 EXT_TAGS=x GITHUB_REF=refs/tags/v1.0.0 ACT=true
+    podman run --rm --network=host --security-opt label=disable -v "$pub:/key.pub:ro" -v "$dir/out:/out:ro" -e REPO="$repo" -e DIGEST="$digest" \
+        "$image" bash -euo pipefail -c '
+        fetch() {
+            local t; t=$(mktemp -d)
+            mkdir "$t/r"
+            printf "docker:\n  %s:\n    use-sigstore-attachments: true\n" "$REPO" > "$t/r/stowah.yaml"
+            printf "{\"default\":[{\"type\":\"reject\"}],\"transports\":{\"docker\":{\"%s\":[{\"type\":\"sigstoreSigned\",\"keyPath\":\"%s\",\"signedIdentity\":{\"type\":\"matchRepository\"}}]}}}\n" \
+                "$REPO" "$1" > "$t/policy.json"
+            skopeo --policy "$t/policy.json" --registries.d "$t/r" copy -q --src-tls-verify=false "docker://$REPO@$DIGEST" "dir:$t/image" >/dev/null 2>&1 || return 1
+            layer=$(jq -er "if (.layers | length) == 1 then .layers[0].digest else empty end" "$t/image/manifest.json")
+            cmp "$t/image/${layer#sha256:}" /out/ext-conf-1.0.raw
+        }
+        fetch /key.pub
+        for t in 1.0 latest; do [[ $(skopeo inspect --raw --tls-verify=false "docker://$REPO:$t" | sha256sum | cut -d" " -f1) == "${DIGEST#sha256:}" ]]; done
+        skopeo generate-sigstore-key --output-prefix /tmp/other --passphrase-file /dev/null >/dev/null
+        if fetch /tmp/other.pub; then echo "test-ext: fetched with another key" >&2; exit 1; fi'
+    echo "test-ext: ok"
+
+# Run in CI: module-sign signs a module of Fedora's kernel, from the base image, again with only its new signature,
+# which the certificate verifies; it refuses a compressed module & a key not the certificate's; ext-build packs a
+# module signed by Fedora or by module-sign, & refuses one unsigned
+test-module:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d)
+    trap 'podman unshare rm -rf -- "$dir"' EXIT
+    refuses() {
+        local why=$1 out; shift
+        if out=$("$@" 2>&1); then echo "test-module: accepted $why" >&2; exit 1; fi
+        grep -q -- "$why" <<<"$out" || { echo "test-module: refused, but not for $why: $out" >&2; exit 1; }
+    }
+    sign() { just --justfile just/shared.just --working-directory . module-sign "$@"; }
+    build() { env SOURCE_DATE_EPOCH=1700000000 EXT_NAME=mod EXT_VERSION=1 "$@" just --justfile just/shared.just --working-directory . ext-build "$dir/out"; }
+    image=$(just --justfile just/shared.just _ext-image)
+    base=ghcr.io/defrostediceman/fedora-bootc:45
+    podman pull -q "$base" >/dev/null
+    mkdir -p "$dir/packed" "$dir/fedora/usr/lib/modules/test" "$dir/mine/usr/lib/modules/test" "$dir/unsigned/usr/lib/modules/test"
+    podman run --rm --security-opt label=disable -v "$dir:/d" "$base" bash -euo pipefail -c '
+        m=$(find /usr/lib/modules/*/kernel/drivers/net -name "dummy.ko.xz" | head -1)
+        cp "$m" /d/packed/
+        xz -dc "$m" > /d/fedora/usr/lib/modules/test/dummy.ko'
+    cp "$dir/fedora/usr/lib/modules/test/dummy.ko" "$dir/mine/usr/lib/modules/test/"
+    # one unsigned, as a build of its own makes it
+    podman run --rm --network=none --security-opt label=disable -v "$dir:/d" "$image" bash -euo pipefail -c '
+        {{ _module_sigtail }}
+        f=/d/fedora/usr/lib/modules/test/dummy.ko
+        n=$(sigtail "$f")
+        [[ -n $n ]] || { echo "test-module: Fedora'"'"'s module is not signed" >&2; exit 1; }
+        head -c $(( $(stat -c %s "$f") - n - 40 )) "$f" > /d/unsigned/usr/lib/modules/test/dummy.ko'
+    refuses "compressed modules" env MODULE_SIGN_TEST=1 just --justfile just/shared.just --working-directory . module-sign "$dir/packed"
+    mkdir "$dir/none"
+    refuses "no kernel modules" env MODULE_SIGN_TEST=1 just --justfile just/shared.just --working-directory . module-sign "$dir/none"
+    openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/a.key" -outform DER -out "$dir/a.der" -days 1 -subj "/CN=module test a" 2>/dev/null
+    openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/b.key" -out "$dir/b.pem" -days 1 -subj "/CN=module test b" 2>/dev/null
+    refuses "is not the key of the certificate" env MODULE_SIGNING_KEY="$(<"$dir/b.key")" MODULE_CERT="$dir/a.der" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
+    refuses "MODULE_SIGNING_KEY is not set" env MODULE_SIGNING_KEY= MODULE_CERT="$dir/a.der" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
+    refuses "test signing refused" env MODULE_SIGN_TEST=1 GITHUB_REF=refs/tags/v1.0.0 ACT=true just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
+    # Fedora's signature replaced by a DER certificate's key, then by a PEM one's, & again by a key made for the run
+    env MODULE_SIGNING_KEY="$(<"$dir/a.key")" MODULE_CERT="$dir/a.der" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
+    env MODULE_SIGNING_KEY="$(<"$dir/b.key")" MODULE_CERT="$dir/b.pem" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
+    a=$(stat -c %s "$dir/mine/usr/lib/modules/test/dummy.ko")
+    env MODULE_SIGNING_KEY="$(<"$dir/b.key")" MODULE_CERT="$dir/b.pem" just --justfile just/shared.just --working-directory . module-sign "$dir/mine" >/dev/null
+    [[ $(stat -c %s "$dir/mine/usr/lib/modules/test/dummy.ko") == "$a" ]] || { echo "test-module: a second signing added a signature" >&2; exit 1; }
+    # as the kernel reads it: the same module_signature as Fedora's, & what the signature covers is the module
+    podman run --rm --network=none --security-opt label=disable -v "$dir:/d:ro" "$image" bash -euo pipefail -c '
+        {{ _module_sigtail }}
+        f=/d/mine/usr/lib/modules/test/dummy.ko g=/d/fedora/usr/lib/modules/test/dummy.ko u=/d/unsigned/usr/lib/modules/test/dummy.ko
+        [[ $(tail -c 40 "$f" | head -c 8 | od -An -tx1) == $(tail -c 40 "$g" | head -c 8 | od -An -tx1) ]] \
+            || { echo "test-module: not the module_signature of Fedora'"'"'s modules" >&2; exit 1; }
+        n=$(sigtail "$f") size=$(stat -c %s "$f")
+        cmp <(head -c $(( size - n - 40 )) "$f") "$u"
+        head -c $(( size - 40 )) "$f" | tail -c "$n" > /tmp/sig
+        openssl x509 -in /d/b.pem -out /tmp/b.pem
+        openssl cms -verify -binary -inform DER -in /tmp/sig -content "$u" -certfile /tmp/b.pem -nointern -noverify -purpose any -out /dev/null
+        if openssl cms -verify -binary -inform DER -in /tmp/sig -content "$u" -certfile <(openssl x509 -inform DER -in /d/a.der) \
+            -nointern -noverify -purpose any -out /dev/null 2>/dev/null; then echo "test-module: verified by another certificate" >&2; exit 1; fi'
+    build EXT_TREE="$dir/fedora" >/dev/null
+    build EXT_TREE="$dir/mine" >/dev/null
+    refuses "unsigned kernel modules: sign them with module-sign first: /usr/lib/modules/test/dummy.ko" build EXT_TREE="$dir/unsigned"
+    echo "test-module: ok"
+
+# GitHub's runners only: merges the sysext image the ext action built into this host's /usr, its certificate trusted
+# in /run/verity.d, runs its program from there, and unmerges. Refusal is tested on Fedora (test-ext & the base's
+# VM test): this systemd 255 hangs refreshing after it refuses an image signed for a certificate it does not trust
+test-ext-merge image cert:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${ACT:-}" != true ]] || { echo "test-ext-merge changes /usr: GitHub's runners only" >&2; exit 1; }
+    [[ ! -e /usr/bin/ext-test-hello ]] || { echo "test-ext-merge: /usr/bin/ext-test-hello is there already" >&2; exit 1; }
+    systemctl --version | head -n 1
+    target=/run/extensions/$(basename "{{ image }}") trusted=/run/verity.d/ext-test.crt
+    sudo install -D -m 0644 "{{ image }}" "$target"
+    trap 'sudo systemd-sysext unmerge || true; sudo rm -f "$target" "$trusted"' EXIT
+    refresh() { sudo SYSTEMD_LOG_LEVEL=debug timeout 120 systemd-sysext refresh > /tmp/ext-merge.log 2>&1; }
+    sudo install -D -m 0644 "{{ cert }}" "$trusted"
+    refresh || { tail -n 60 /tmp/ext-merge.log >&2; echo "test-ext-merge: the refresh failed or hung" >&2; exit 1; }
+    systemd-sysext status
+    [[ $(/usr/bin/ext-test-hello) == ext-test-ok ]]
+    echo "test-ext-merge: merged once its certificate is in /run/verity.d"
 
 # Run in CI: the next version from the commits, a tag made & its workflow started once, and a tag
 # verified, against a stand-in for gh

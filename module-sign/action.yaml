@@ -1,0 +1,49 @@
+name: Module sign
+description: Sign every kernel module in a directory for Secure Boot, with the kernel's sign-file, & check each signature.
+inputs:
+  dir:
+    description: The directory whose *.ko files are signed in place, before they are compressed or packed
+    required: true
+  key:
+    description: The PEM private key, such as a MOK's, a secret of a tag-only release environment
+    default: ""
+  cert:
+    description: The file of its certificate, PEM or DER
+    default: ""
+  test:
+    description: "true: sign with a key made for the run instead, for dry runs & act"
+    default: "false"
+outputs:
+  cert:
+    description: The certificate they are signed for, the one made for the run under test
+    value: ${{ steps.sign.outputs.cert }}
+runs:
+  using: composite
+  steps:
+    # setup-just's step, word for word: the pinned just, from this commit of these actions
+    - shell: bash
+      run: |
+        v=1.59.0 dir=$RUNNER_TEMP/just
+        case $(uname -m) in
+            x86_64) arch=x86_64 sum=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e ;;
+            aarch64) arch=aarch64 sum=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d ;;
+            *) echo "::error::no just for $(uname -m)"; exit 1 ;;
+        esac
+        if [[ $("$dir/just" --version 2>/dev/null) != "just $v" ]]; then
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 -o "$dir/just.tgz" "https://github.com/casey/just/releases/download/$v/just-$v-$arch-unknown-linux-musl.tar.gz"
+            echo "$sum  $dir/just.tgz" | sha256sum -c --quiet -
+            tar -xzf "$dir/just.tgz" -C "$dir" just
+            "$dir/just" --version
+        fi
+        echo "$dir" >> "$GITHUB_PATH"
+    - shell: bash
+      run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" setup-podman install-podman'
+    - id: sign
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+        MODULE_SIGNING_KEY: ${{ inputs.key }}
+        MODULE_CERT: ${{ inputs.cert }}
+        MODULE_SIGN_TEST: ${{ inputs.test == 'true' && '1' || '' }}
+      run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" module-sign "$DIR"'

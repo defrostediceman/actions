@@ -183,3 +183,45 @@ jobs:
         run: just test-sysext-merge "$IMAGE"
         env:
           IMAGE: ${{ steps.sysext.outputs.image }}
+
+  ext:
+    name: Ext (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+      - uses: ./checkout
+      - uses: ./setup-podman
+      - uses: ./setup-just
+      - run: just test-ext
+      - run: just test-module
+      # the action itself, as a caller's pull requests use it
+      - run: install -D -m 0755 /dev/stdin "$RUNNER_TEMP/tree/usr/bin/ext-test-hello" <<< $'#!/bin/sh\necho ext-test-ok'
+      - id: ext
+        uses: ./ext
+        with:
+          name: ext-test
+          version: "1.0"
+          tree: ${{ runner.temp }}/tree
+          out: ${{ runner.temp }}/out
+          test: true
+      # it merges into /usr, so on GitHub's throwaway runners only
+      - if: ${{ !env.ACT }}
+        run: just test-ext-merge "$IMAGE" "$CERT"
+        timeout-minutes: 5
+        env:
+          IMAGE: ${{ steps.ext.outputs.image }}
+          CERT: ${{ steps.ext.outputs.cert }}
+      - run: install -D -m 0644 /dev/stdin "$RUNNER_TEMP/conf/etc/ext-test/hello.conf" <<< hello
+      - uses: ./ext
+        with:
+          kind: confext
+          name: ext-conf
+          version: "1.0"
+          tree: ${{ runner.temp }}/conf
+          out: ${{ runner.temp }}/out
+          test: true

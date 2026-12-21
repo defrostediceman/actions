@@ -7,7 +7,9 @@
 
 import 'act.just'
 import 'checkout.just'
+import 'ext.just'
 import 'lint.just'
+import 'module.just'
 import 'publish.just'
 import 'release.just'
 import 'rpm.just'
