@@ -24,6 +24,13 @@ shellcheck:
     while IFS=$'\t' read -r file i; do
         jq -r --arg f "$file" --argjson i "$i" 'select(.file == $f) | .doc.runs.steps[$i].run' "$d/actions" > "$d/steps/${file%/action.yaml}-$i"
     done < <(jq -r '.file as $f | .doc.runs.steps | to_entries[] | select(.value.run) | "\($f)\t\(.key)"' "$d/actions")
+    # the shared recipes that are bash scripts, such as checkout
+    for r in $(just --justfile just/shared.just --summary); do
+        body=$(just --justfile just/shared.just --show "$r" | awk -v r="$r" 'go { sub(/^    /, ""); print } $1 ~ "^" r "[: ]" { go = 1 }')
+        if [[ $body == "#!/usr/bin/env bash"* && $body != *"{{{{"* ]]; then
+            printf '%s\n' "$body" > "$d/steps/recipe-$r"
+        fi
+    done
     cd "$d/steps"
     podman run --rm -v "$d/steps:/src:ro,z" -w /src {{ shellcheck }} --shell=bash -- *
 
@@ -34,11 +41,12 @@ action-just:
     actions=$(just _actions)
     jq -se '[.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps | length] == [1]' <<<"$actions" >/dev/null \
         || { echo "action-just: setup-just is not one step" >&2; exit 1; }
-    jq -sr '(.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps[0]) as $step | .[]
-        | select(.doc.runs.steps[0] != $step) | .file' <<<"$actions" | grep . \
-        && { echo "action-just: these do not start with setup-just's step" >&2; exit 1; }
-    jq -r '.file as $f | .doc.runs.steps[1:][].run // empty | split("\n")[] | "\($f): \(.)"' <<<"$actions" \
-        | grep -E ': (.*[[:space:];|&(])?just[[:space:]]' && { echo "action-just: these run a just of the job's, not \"\$RUNNER_TEMP/just/just\"" >&2; exit 1; }
+    bad=$(jq -sr '(.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps[0]) as $step | .[]
+        | select(.doc.runs.steps[0] != $step) | .file' <<<"$actions")
+    [[ -z $bad ]] || { printf '%s\naction-just: these do not start with setup-just'"'"'s step\n' "$bad" >&2; exit 1; }
+    runs=$(jq -r '.file as $f | .doc.runs.steps[1:][].run // empty | split("\n")[] | "\($f): \(.)"' <<<"$actions")
+    bad=$(grep -E ': (.*[[:space:];|&(])?just[[:space:]]' <<<"$runs" || true)
+    [[ -z $bad ]] || { printf '%s\naction-just: these run a just of the job'"'"'s, not "$RUNNER_TEMP/just/just"\n' "$bad" >&2; exit 1; }
     echo "action-just: ok"
 
 # Each action.yaml as a line of JSON, {file, doc}

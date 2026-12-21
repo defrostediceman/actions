@@ -27,9 +27,9 @@ runs:
             curl -fsSL --retry 3 -o "$dir/just.tgz" "https://github.com/casey/just/releases/download/$v/just-$v-$arch-unknown-linux-musl.tar.gz"
             echo "$sum  $dir/just.tgz" | sha256sum -c --quiet -
             tar -xzf "$dir/just.tgz" -C "$dir" just
-            echo "$dir" >> "$GITHUB_PATH"
             "$dir/just" --version
         fi
+        echo "$dir" >> "$GITHUB_PATH"
     # apart from the key
     - shell: bash
       run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" setup-podman install-podman'
