@@ -1,7 +1,23 @@
 name: Setup just
-description: Install a hash-checked just, uncached.
+description: Install a hash-checked just, uncached, first on the PATH.
 runs:
   using: composite
   steps:
+    # The one install of just: each action here runs this step word for word, as just ci checks. Uncached: a cache
+    # written by a job running untrusted code could reach one holding secrets.
     - shell: bash
-      run: '"$GITHUB_ACTION_PATH/setup-just.sh"'
+      run: |
+        v=1.59.0 dir=$RUNNER_TEMP/just
+        case $(uname -m) in
+            x86_64) arch=x86_64 sum=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e ;;
+            aarch64) arch=aarch64 sum=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d ;;
+            *) echo "::error::no just for $(uname -m)"; exit 1 ;;
+        esac
+        if [[ $("$dir/just" --version 2>/dev/null) != "just $v" ]]; then
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 -o "$dir/just.tgz" "https://github.com/casey/just/releases/download/$v/just-$v-$arch-unknown-linux-musl.tar.gz"
+            echo "$sum  $dir/just.tgz" | sha256sum -c --quiet -
+            tar -xzf "$dir/just.tgz" -C "$dir" just
+            echo "$dir" >> "$GITHUB_PATH"
+            "$dir/just" --version
+        fi

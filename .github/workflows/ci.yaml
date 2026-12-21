@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 10
     steps:
       # main fetches this change, whose own actions then run. Under act (just act), both copy the
-      # change, and the steps that test a real checkout or a runner without just are skipped.
+      # change, and the steps that test a real checkout or the just an action installs are skipped.
       - uses: defrostediceman/actions/checkout@main
       # main's checkout, with its defaults, as every caller uses it: this change's must work too, or
       # every pull request after it fails here
@@ -34,9 +34,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: ${{ matrix.persist }}
-      # Before setup-just: an action installs just itself when the job has none.
+      # Before setup-just: an action installs the pinned just itself, first on the PATH.
       - if: ${{ !env.ACT }}
-        run: "! command -v just"
+        run: test "$(command -v just)" = "$RUNNER_TEMP/just/just"
       - uses: ./setup-podman
       - uses: ./setup-just
       - if: ${{ !env.ACT }}
@@ -59,8 +59,8 @@ jobs:
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: ./checkout
-      - run: ./run.sh setup-podman
       - uses: ./setup-just
+      - run: just setup-podman
       - if: ${{ !env.ACT }}
         run: just test-podman-before
       - uses: ./setup-podman
