@@ -18,7 +18,7 @@ Each workflow uses these to start, then runs `just` recipes.
 Each action first installs the `just` that `setup-just` does, with the same step, unless the job has that one already,
 and it then stays first on the PATH for the later steps. Each but `setup-just` runs a recipe of
 [just/shared.just](just/shared.just) in the caller's workspace with that `just`, never one the job has from elsewhere.
-An action's inputs reach its recipe as environment
+There are no shell scripts here: the recipes hold the code. An action's inputs reach its recipe as environment
 variables, never written into the command line.
 
 ```yaml
