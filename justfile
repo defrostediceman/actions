@@ -405,6 +405,8 @@ test-ext:
     install -D -m 0755 /dev/stdin "$dir/sx/usr/bin/ext-test-hello" <<< $'#!/bin/sh\necho ext-test-ok'
     ln -s ext-test-hello "$dir/sx/usr/bin/ext-test-soft"
     head -c 2000000 /dev/urandom > "$dir/sx/usr/bin/ext-test-data"
+    # names with spaces, as themes have, leading & trailing too
+    install -D -m 0644 /dev/stdin "$dir/sx/usr/share/ext-test/Builtin Dark/ theme one " <<< "spaced"
     build EXT_NAME=ext-test EXT_TREE="$dir/sx"
     a=$(sha256sum < "$dir/out/ext-test-1.0.raw")
     build EXT_NAME=ext-test EXT_TREE="$dir/sx" >/dev/null
@@ -439,6 +441,7 @@ test-ext:
         s=/m/ext-test_1.0_$NATIVE.raw c=/m/ext-conf-1.0.raw p=/m/ext-pkg-1.0-$NATIVE.raw
         fail() { echo "test-ext: $*" >&2; exit 1; }
         [[ $("$s/usr/bin/ext-test-hello") == ext-test-ok && $(readlink "$s/usr/bin/ext-test-soft") == ext-test-hello ]] || fail "the sysext lost its files"
+        [[ $(< "$s/usr/share/ext-test/Builtin Dark/ theme one ") == spaced ]] || fail "the sysext lost its spaced names: $(cd "$s/usr/share/ext-test" && find .)"
         [[ $(< "$s/usr/lib/extension-release.d/extension-release.ext-test") == $'\''ID=_any\nSYSEXT_SCOPE=system'\'' ]] || fail "the sysext release"
         [[ $(< "$c/etc/extension-release.d/extension-release.ext-conf") == $'\''ID=_any\nCONFEXT_SCOPE=system\nEXTENSION_RELOAD_MANAGER=1\nEXTENSION_RESTART_UNITS=ext-test.service'\'' ]] \
             || fail "the confext release: $(< "$c/etc/extension-release.d/extension-release.ext-conf")"
@@ -459,8 +462,10 @@ test-ext:
     refuses "would replace the host" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/osr"
     install -D -m 0644 /dev/null "$dir/own/etc/extension-release.d/extension-release.bad"
     refuses "the builder writes it" build EXT_KIND=confext EXT_NAME=bad EXT_TREE="$dir/own"
-    install -D -m 0644 /dev/null "$dir/space/usr/share/a b"
-    refuses "paths with spaces" build EXT_NAME=bad EXT_TREE="$dir/space"
+    install -D -m 0644 /dev/null "$dir/quote/usr/share/a\"b"
+    refuses "paths with control characters (tabs, newlines), quotes or backslashes" build EXT_NAME=bad EXT_TREE="$dir/quote"
+    install -D -m 0644 /dev/null "$dir/tab/usr/share/a"$'\t'"b"
+    refuses "paths with control characters" build EXT_NAME=bad EXT_TREE="$dir/tab"
     install -D -m 4755 /dev/null "$dir/suidtree/usr/bin/x"
     refuses "set EXT_SETUID=1 if they are meant to" build EXT_NAME=bad EXT_TREE="$dir/suidtree"
     build EXT_NAME=ext-suid EXT_TREE="$dir/suidtree" EXT_SETUID=1 >/dev/null
