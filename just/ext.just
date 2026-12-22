@@ -36,8 +36,9 @@ _ext-image:
 # ghcr.io/defrostediceman/fedora-bootc:45, Fedora only), for this machine's architecture, which EXT_ARCH must then
 # name. A localhost/ base, such as one this job has just built, is used from podman's storage & not pulled. Their files outside /usr & /opt are left out, with a warning: a confext carries configuration.
 # It refuses what the sysext recipe refuses: anything outside the kind's directories, an os-release or
-# extension-release of its own, setuid or setgid files not owned by root, file capabilities, paths with spaces,
-# quotes or backslashes, and anything but files, directories & links; a file both the tree & the packages ship;
+# extension-release of its own, setuid or setgid files not owned by root, file capabilities, paths with control
+# characters (tabs, newlines), quotes or backslashes, and anything but files, directories & links; a file both the
+# tree & the packages ship;
 # setuid or setgid files from packages, whose owners the base decides, & in the tree unless EXT_SETUID=1;
 # packages that upgrade or remove the base's (mkosi would ship only part of them); a verity.d directory, whose
 # certificates hosts would trust; a sysext.conf or confext.conf, system.conf, or a unit or drop-in (their own, by prefix
@@ -199,7 +200,7 @@ ext-build out:
             [[ -z $c ]] || fail "files with capabilities, which an image cannot carry: $(echo $c)"
             s=$(cd /tree && find . -perm /6000 -printf "/%P\n" | head -20)
             [[ -z $s || $SETUID == 1 ]] || fail "setuid or setgid files, which run as their owner: set EXT_SETUID=1 if they are meant to: $(echo $s)"
-            both=$(cd /tree && find . ! -type d -printf "%P\n" | while read -r p; do [[ ! -e $root/$p && ! -L $root/$p ]] || echo "/$p"; done)
+            both=$(cd /tree && find . ! -type d -printf "%P\n" | while IFS= read -r p; do [[ ! -e $root/$p && ! -L $root/$p ]] || echo "/$p"; done)
             [[ -z $both ]] || fail "both the tree & the packages ship: $(echo $both)"
             cp -a --no-preserve=xattr /tree/. "$root/"
         fi
@@ -232,15 +233,16 @@ ext-build out:
         # owned by root in the image: a setuid or setgid file of another owner would gain root
         suid=$(cd "$root" && find . \( \( -perm /4000 ! -user 0 \) -o \( -perm /2000 ! -group 0 \) \) -printf "/%P\n")
         [[ -z $suid ]] || fail "setuid or setgid files not owned by root would become root'"'"'s: $(echo $suid)"
-        odd=$(cd "$root" && find . -name "*[[:space:]\\\"]*" -printf "/%P\n" | head -5)
-        [[ -z $odd ]] || fail "paths with spaces, quotes or backslashes are not supported: $(echo $odd)"
+        # spaces are fine: the lists below are separated by tabs
+        odd=$(cd "$root" && find . -name "*[[:cntrl:]\\\"]*" -printf "/%P\n" | head -5)
+        [[ -z $odd ]] || fail "paths with control characters (tabs, newlines), quotes or backslashes are not supported: $(echo $odd)"
         special=$(cd "$root" && find . ! -type f ! -type d ! -type l -printf "/%P\n" | head -5)
         [[ -z $special ]] || fail "only files, directories & links, not: $(echo $special)"
         scope=SYSEXT_SCOPE levelkey=SYSEXT_LEVEL
         [[ $KIND == sysext ]] || scope=CONFEXT_SCOPE levelkey=CONFEXT_LEVEL
         # a kernel module unsigned would not load where Secure Boot is on: sign it first, with module-sign
         {{ _module_sigtail }}
-        unsigned=$(cd "$root" && find . -type f -name "*.ko*" -printf "%P\n" | while read -r m; do
+        unsigned=$(cd "$root" && find . -type f -name "*.ko*" -printf "%P\n" | while IFS= read -r m; do
             case $m in
                 *.ko) f=$root/$m ;;
                 *.ko.xz) xz -dc "$root/$m" > /var/tmp/ko; f=/var/tmp/ko ;;
@@ -270,14 +272,15 @@ ext-build out:
         fc=/etc/selinux/targeted/contexts/files/file_contexts
         [[ ! -d /base ]] || fc=/base$fc
         [[ -s $fc ]] || fail "no SELinux file contexts at $fc"
-        (cd "$root" && find . -printf "%y %P\n") | LC_ALL=C sort -k2 > /var/tmp/paths
-        while read -r type path; do
+        tab=$(printf "\t")
+        (cd "$root" && find . -printf "%y\t%P\n") | LC_ALL=C sort -t "$tab" -k2 > /var/tmp/paths
+        while IFS="$tab" read -r type path; do
             case $type in d) mode=dir ;; l) mode=lnk_file ;; f) mode=file ;; esac
             label=$(matchpathcon -n -f "$fc" -m "$mode" "/$path") || fail "no SELinux label for /$path"
             [[ $label =~ ^[a-z_]+:[a-z_]+:[a-z0-9_]+:s0$ ]] || fail "no SELinux label for /$path: $label"
-            printf "/%s %s\n" "$path" "$label"
+            printf "/%s\t%s\n" "$path" "$label"
         done < /var/tmp/paths > /var/tmp/labels
-        grep -qx "/ system_u:object_r:root_t:s0" /var/tmp/labels || fail "the root would not be root_t: $(head -1 /var/tmp/labels)"
+        grep -qx "/${tab}system_u:object_r:root_t:s0" /var/tmp/labels || fail "the root would not be root_t: $(head -1 /var/tmp/labels)"
 
         mkdir /var/tmp/defs
         {
@@ -316,7 +319,7 @@ ext-build out:
         if [[ $(getfattr -h --absolute-names --only-values -n security.selinux "$mnt" | tr -d "\0") == *:fusefs_t:* ]]; then
             echo "ext-build: this host'"'"'s SELinux hides the image'"'"'s labels: not read back" >&2
         else
-            while read -r path label; do
+            while IFS="$tab" read -r path label; do
                 got=$(getfattr -h --absolute-names --only-values -n security.selinux "$mnt$path" 2>/dev/null | tr -d "\0") || got=
                 [[ $got == "$label" ]] || fail "$path is labelled ${got:-nothing}, not $label"
             done < /var/tmp/labels
