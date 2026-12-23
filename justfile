@@ -68,21 +68,19 @@ pins mode="check":
     [[ $mode =~ ^(check|write)$ ]] || { echo "pins: MODE is check or write" >&2; exit 2; }
     d=$(mktemp -d)
     trap 'rm -rf -- "$d"' EXIT
-    bad=0
-    # the sha256 of ASSET in URL/SUMS, beside PREFIX in each FILE
+    # every checksum first, then one rewrite of the files: a failed download changes nothing
+    prefixes=() wants=() lists=()
+    # the sha256 of ASSET in URL/SUMS, to stand beside PREFIX in each FILE
     pin() {
-        local url=$1 sums=$2 asset=$3 prefix=$4 want f
+        local url=$1 sums=$2 asset=$3 prefix=$4 want
         shift 4
         want=$(curl -fsSL --retry 3 "$url/$sums" | awk -v a="$asset" '$2 == a || $2 == "*" a { print $1 }')
         [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "pins: $url/$sums has no one checksum for $asset" >&2; exit 1; }
         if [[ $mode == write ]]; then
             curl -fsSL --retry 3 -o "$d/f" "$url/$asset"
             [[ $(sha256sum "$d/f" | cut -d' ' -f1) == "$want" ]] || { echo "pins: $asset does not match its $sums" >&2; exit 1; }
-            sed -i -E "s/^($prefix)[0-9a-f]{64}/\1$want/" "$@"
         fi
-        for f in "$@"; do
-            grep -qE "^$prefix$want" "$f" || { echo "pins: $f does not pin $asset at $want, as its $sums does: run just repin" >&2; bad=1; }
-        done
+        prefixes+=("$prefix") wants+=("$want") lists+=("$*")
     }
     v=$(sed -n 's/^ *v=\([0-9.]*\) dir=[$]RUNNER_TEMP\/just$/\1/p' setup-just/action.yaml)
     [[ -n $v ]] || { echo "pins: no just version in setup-just" >&2; exit 1; }
@@ -95,6 +93,26 @@ pins mode="check":
     [[ -n $a ]] || { echo "pins: no act version in just/act.just" >&2; exit 1; }
     pin "https://github.com/nektos/act/releases/download/$a" checksums.txt act_Linux_x86_64.tar.gz " *x86_64\) arch=x86_64 sum=" just/act.just
     pin "https://github.com/nektos/act/releases/download/$a" checksums.txt act_Linux_arm64.tar.gz " *aarch64[|]arm64\) arch=arm64 sum=" just/act.just
+    if [[ $mode == write ]]; then
+        mkdir "$d/new"
+        for i in "${!prefixes[@]}"; do
+            for f in ${lists[$i]}; do
+                [[ -f "$d/new/$f" ]] || install -D -m 0644 "$f" "$d/new/$f"
+                sed -i -E "s/^(${prefixes[$i]})[^ ]*( ;;)$/\1${wants[$i]}\2/" "$d/new/$f"
+            done
+        done
+        (cd "$d/new" && find . -type f) | while read -r f; do cat "$d/new/$f" > "$f"; done
+    fi
+    bad=0
+    for i in "${!prefixes[@]}"; do
+        for f in ${lists[$i]}; do
+            # exactly one pin, and nothing more beside it than the case's end
+            if [[ $(grep -cE "^${prefixes[$i]}" "$f") != 1 ]] || ! grep -qxE "${prefixes[$i]}${wants[$i]} ;;" "$f"; then
+                echo "pins: $f does not pin ${wants[$i]} alone beside '${prefixes[$i]}', as its release's checksums do: run just repin" >&2
+                bad=1
+            fi
+        done
+    done
     (( bad == 0 )) || exit 1
     echo "pins: just $v, act $a"
 
