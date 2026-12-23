@@ -98,7 +98,7 @@ pins mode="check":
         for i in "${!prefixes[@]}"; do
             for f in ${lists[$i]}; do
                 [[ -f "$d/new/$f" ]] || install -D -m 0644 "$f" "$d/new/$f"
-                sed -i -E "s/^(${prefixes[$i]})[0-9a-f]{64}( ;;)$/\1${wants[$i]}\2/" "$d/new/$f"
+                sed -i -E "s/^(${prefixes[$i]})[^ ]*( ;;)$/\1${wants[$i]}\2/" "$d/new/$f"
             done
         done
         (cd "$d/new" && find . -type f) | while read -r f; do cat "$d/new/$f" > "$f"; done
