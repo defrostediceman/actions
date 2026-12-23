@@ -1,0 +1,40 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["local>defrostediceman/actions//renovate/default"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "just, installed by every action",
+      "managerFilePatterns": ["/(^|/)action\\.yaml$/"],
+      "matchStrings": ["v=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+) dir=\\$RUNNER_TEMP/just"],
+      "depNameTemplate": "casey/just",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "act, for just act",
+      "managerFilePatterns": ["/(^|/)act\\.just$/"],
+      "matchStrings": ["act_version := \"(?<currentValue>v[0-9.]+)\""],
+      "depNameTemplate": "nektos/act",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "A change here reaches every repository at once: merge by hand",
+      "matchPackageNames": ["*"],
+      "automerge": false
+    },
+    {
+      "description": "setup-podman's podman stays within its major: callers move by its version input",
+      "matchFileNames": ["setup-podman/*/Containerfile"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Pinned by checksum too",
+      "matchDepNames": ["casey/just", "nektos/act"],
+      "prBodyNotes": ["The checksums beside this version are the old release's: run `just repin` on this branch and push."]
+    }
+  ]
+}

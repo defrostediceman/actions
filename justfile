@@ -58,6 +58,29 @@ _actions:
 actionlint:
     podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ actionlint }}
 
+# The checksums beside the versions of just and act, for those versions: after Renovate moves one
+repin:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$(mktemp -d)
+    trap 'rm -rf -- "$d"' EXIT
+    sum() { curl -fsSL --retry 3 -o "$d/f" "$1" && sha256sum "$d/f" | cut -d' ' -f1; }
+    v=$(sed -n 's/^ *v=\([0-9.]*\) dir=[$]RUNNER_TEMP\/just$/\1/p' setup-just/action.yaml)
+    [[ -n $v ]] || { echo "repin: no just version in setup-just" >&2; exit 1; }
+    mapfile -t files < <(git ls-files '*/action.yaml')
+    for arch in x86_64 aarch64; do
+        s=$(sum "https://github.com/casey/just/releases/download/$v/just-$v-$arch-unknown-linux-musl.tar.gz")
+        sed -i -E "s/^( *$arch\) arch=$arch sum=)[0-9a-f]{64}/\1$s/" "${files[@]}"
+    done
+    a=$(sed -n 's/^act_version := "\(v[0-9.]*\)"$/\1/p' just/act.just)
+    [[ -n $a ]] || { echo "repin: no act version in just/act.just" >&2; exit 1; }
+    for arch in x86_64 arm64; do
+        s=$(sum "https://github.com/nektos/act/releases/download/$a/act_Linux_$arch.tar.gz")
+        sed -i -E "s/^( *[a-z0-9_|]*\) arch=$arch sum=)[0-9a-f]{64}/\1$s/" just/act.just
+    done
+    git diff --stat
+    echo "repin: just $v, act $a"
+
 # Run in CI after ./checkout: the token is on disk only when kept, and then works.
 test-checkout persist:
     #!/usr/bin/env bash
