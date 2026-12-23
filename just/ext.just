@@ -24,7 +24,7 @@ _ext-image:
 # for a sysext also EXT_PACKAGES & EXT_RPMS, installed with mkosi onto EXT_BASE: only what they add ships. Its
 # verity signature partition is left empty, for ext-sign. EXT_KIND is sysext, the default, whose tree holds usr/
 # and/or opt/, or confext, whose tree holds etc/. The image is an erofs file system, each path labelled as the
-# SELinux policy of the base (or, without packages, Fedora 45's) labels it, the root too, with a dm-verity hash
+# SELinux policy of EXT_FILE_CONTEXTS, else the base (or, without packages, Fedora 45's) labels it, the root too, with a dm-verity hash
 # tree. From a tree alone it is reproducible from SOURCE_DATE_EPOCH (or else the last commit); with packages it
 # is as reproducible as the repositories it installs from, which change.
 #
@@ -107,6 +107,12 @@ ext-build out:
     trap 'podman unshare rm -rf -- "$work"' EXIT
     mkdir "$work/rpms"
     mounts=(-v "$out:/out" -v "$work:/var/tmp")
+    # EXT_FILE_CONTEXTS: an SELinux file_contexts that labels the image, in place of the base's or Fedora 45's: the
+    # policy of the hosts that merge it, with modules a tree-only sysext's files need (cockpit's, say)
+    if [[ -n ${EXT_FILE_CONTEXTS:-} ]]; then
+        [[ -s $EXT_FILE_CONTEXTS ]] || fail "EXT_FILE_CONTEXTS: no file_contexts at '$EXT_FILE_CONTEXTS'"
+        mounts+=(-v "$(realpath -e -- "$EXT_FILE_CONTEXTS"):/file_contexts:ro")
+    fi
     if [[ -n ${EXT_TREE:-} ]]; then
         tree=$(realpath -e -- "$EXT_TREE")
         [[ -d $tree ]] || fail "EXT_TREE is not a directory: $EXT_TREE"
@@ -271,6 +277,7 @@ ext-build out:
         # the labels of the policy hosts load, each path & the root, before the image is written
         fc=/etc/selinux/targeted/contexts/files/file_contexts
         [[ ! -d /base ]] || fc=/base$fc
+        [[ ! -e /file_contexts ]] || fc=/file_contexts
         [[ -s $fc ]] || fail "no SELinux file contexts at $fc"
         tab=$(printf "\t")
         (cd "$root" && find . -printf "%y\t%P\n") | LC_ALL=C sort -t "$tab" -k2 > /var/tmp/paths

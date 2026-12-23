@@ -22,6 +22,9 @@ inputs:
   base:
     description: "The bootc image packages go on, of the hosts that merge it (Fedora only): a localhost/ one is taken from podman's storage, not pulled"
     default: ghcr.io/defrostediceman/fedora-bootc:45
+  file-contexts:
+    description: "An SELinux file_contexts that labels the image, in place of the base's or Fedora 45's: the policy of the hosts that merge it, with any modules its files need"
+    default: ""
   arch:
     description: "x86-64 or arm64 for one architecture's image, which it must be with packages: this runner's; empty for any"
     default: ""
@@ -126,6 +129,7 @@ runs:
         EXT_PACKAGES: ${{ inputs.packages }}
         EXT_RPMS: ${{ inputs.rpms }}
         EXT_BASE: ${{ inputs.base }}
+        EXT_FILE_CONTEXTS: ${{ inputs.file-contexts }}
         EXT_ARCH: ${{ inputs.arch }}
         EXT_ID: ${{ inputs.id }}
         EXT_VERSION_ID: ${{ inputs.version-id }}
