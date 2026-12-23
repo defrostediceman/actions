@@ -1,0 +1,118 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "The defrostediceman repositories' Renovate settings: each extends local>defrostediceman/actions//renovate/default",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":semanticCommitTypeAll(chore)",
+    "schedule:weekly"
+  ],
+  "timezone": "Europe/London",
+  "minimumReleaseAge": "7 days",
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Images pinned by tag & digest in justfiles",
+      "managerFilePatterns": [
+        "/(^|/)justfile$/",
+        "/\\.just$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>[a-z0-9][a-z0-9._/-]*):(?<currentValue>[A-Za-z0-9][A-Za-z0-9._-]*)@(?<currentDigest>sha256:[0-9a-f]{64})\""
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Go tools run by version in justfiles, such as golangci-lint",
+      "managerFilePatterns": [
+        "/(^|/)justfile$/",
+        "/\\.just$/"
+      ],
+      "matchStrings": [
+        "go run (?<depName>[^@\\s]+?)(/cmd/[^@\\s]+)?@(?<currentValue>v[0-9][^\\s\"]*)"
+      ],
+      "datasourceTemplate": "go"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Only Docker Hub gives images a release time: elsewhere, such as Fedora's registry and ghcr.io, the 7 days can't apply",
+      "matchDatasources": [
+        "docker"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Go modules in one pull request",
+      "matchManagers": [
+        "gomod"
+      ],
+      "groupName": "go modules",
+      "groupSlug": "go-modules"
+    },
+    {
+      "description": "Indirect Go modules too, as Dependabot did",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "indirect"
+      ],
+      "enabled": true
+    },
+    {
+      "description": "Not their majors: nothing imports the new path, so go mod tidy puts the old one back",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "indirect"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Actions in one pull request, titled ci",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "actions",
+      "semanticCommitType": "ci",
+      "groupSlug": "actions"
+    },
+    {
+      "description": "The shared actions and workflows are used at main on purpose",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchPackageNames": [
+        "defrostediceman/**"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Runner images are chosen by hand: required checks are named after them",
+      "matchDatasources": [
+        "github-runners"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Patch, minor & digest updates merge once the required checks pass",
+      "matchUpdateTypes": [
+        "patch",
+        "minor",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "automerge": true
+    }
+  ]
+}

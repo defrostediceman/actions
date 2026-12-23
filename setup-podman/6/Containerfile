@@ -1,2 +1,2 @@
-# setup-podman's podman 6; Dependabot keeps it current within 6
+# setup-podman's podman 6; Renovate keeps it current within 6
 FROM docker.io/mgoltzsche/podman:6.2.1@sha256:7d1d82b538a128e245feb30835952c6d8af1e0ab4bcf3bfc6a465daa266526a1

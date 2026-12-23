@@ -12,7 +12,7 @@ import 'just/shared.just'
 default:
     @just --list
 
-ci: shellcheck actionlint action-just
+ci: shellcheck actionlint action-just pins
 
 # The actions' shell steps, as GitHub runs them
 shellcheck:
@@ -57,6 +57,48 @@ _actions:
 
 actionlint:
     podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ actionlint }}
+
+# The checksums beside the versions of just and act, against the checksums each release publishes: check, or write
+# them after Renovate moves a version, once each download matches
+[positional-arguments]
+pins mode="check":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mode=$1
+    [[ $mode =~ ^(check|write)$ ]] || { echo "pins: MODE is check or write" >&2; exit 2; }
+    d=$(mktemp -d)
+    trap 'rm -rf -- "$d"' EXIT
+    bad=0
+    # the sha256 of ASSET in URL/SUMS, beside PREFIX in each FILE
+    pin() {
+        local url=$1 sums=$2 asset=$3 prefix=$4 want f
+        shift 4
+        want=$(curl -fsSL --retry 3 "$url/$sums" | awk -v a="$asset" '$2 == a || $2 == "*" a { print $1 }')
+        [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "pins: $url/$sums has no one checksum for $asset" >&2; exit 1; }
+        if [[ $mode == write ]]; then
+            curl -fsSL --retry 3 -o "$d/f" "$url/$asset"
+            [[ $(sha256sum "$d/f" | cut -d' ' -f1) == "$want" ]] || { echo "pins: $asset does not match its $sums" >&2; exit 1; }
+            sed -i -E "s/^($prefix)[0-9a-f]{64}/\1$want/" "$@"
+        fi
+        for f in "$@"; do
+            grep -qE "^$prefix$want" "$f" || { echo "pins: $f does not pin $asset at $want, as its $sums does: run just repin" >&2; bad=1; }
+        done
+    }
+    v=$(sed -n 's/^ *v=\([0-9.]*\) dir=[$]RUNNER_TEMP\/just$/\1/p' setup-just/action.yaml)
+    [[ -n $v ]] || { echo "pins: no just version in setup-just" >&2; exit 1; }
+    mapfile -t files < <(git ls-files '*/action.yaml')
+    for arch in x86_64 aarch64; do
+        pin "https://github.com/casey/just/releases/download/$v" SHA256SUMS "just-$v-$arch-unknown-linux-musl.tar.gz" \
+            " *$arch\) arch=$arch sum=" "${files[@]}"
+    done
+    a=$(sed -n 's/^act_version := "\(v[0-9.]*\)"$/\1/p' just/act.just)
+    [[ -n $a ]] || { echo "pins: no act version in just/act.just" >&2; exit 1; }
+    pin "https://github.com/nektos/act/releases/download/$a" checksums.txt act_Linux_x86_64.tar.gz " *x86_64\) arch=x86_64 sum=" just/act.just
+    pin "https://github.com/nektos/act/releases/download/$a" checksums.txt act_Linux_arm64.tar.gz " *aarch64[|]arm64\) arch=arm64 sum=" just/act.just
+    (( bad == 0 )) || exit 1
+    echo "pins: just $v, act $a"
+
+repin: (pins "write")
 
 # Run in CI after ./checkout: the token is on disk only when kept, and then works.
 test-checkout persist:
