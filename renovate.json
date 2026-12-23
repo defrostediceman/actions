@@ -34,7 +34,7 @@
     {
       "description": "Pinned by checksum too",
       "matchDepNames": ["casey/just", "nektos/act"],
-      "prBodyNotes": ["The checksums beside this version are the old release's: run `just repin` on this branch and push."]
+      "prBodyNotes": ["The checksums beside this version are still the old release's, so `just ci` fails: run `just repin` on this branch and push."]
     }
   ]
 }

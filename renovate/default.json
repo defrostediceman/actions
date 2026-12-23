@@ -40,11 +40,19 @@
   ],
   "packageRules": [
     {
+      "description": "Only Docker Hub gives images a release time: elsewhere, such as Fedora's registry and ghcr.io, the 7 days can't apply",
+      "matchDatasources": [
+        "docker"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
       "description": "Go modules in one pull request",
       "matchManagers": [
         "gomod"
       ],
-      "groupName": "go modules"
+      "groupName": "go modules",
+      "groupSlug": "go-modules"
     },
     {
       "description": "Indirect Go modules too, as Dependabot did",
@@ -57,12 +65,26 @@
       "enabled": true
     },
     {
+      "description": "Not their majors: nothing imports the new path, so go mod tidy puts the old one back",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "indirect"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Actions in one pull request, titled ci",
       "matchManagers": [
         "github-actions"
       ],
       "groupName": "actions",
-      "semanticCommitType": "ci"
+      "semanticCommitType": "ci",
+      "groupSlug": "actions"
     },
     {
       "description": "The shared actions and workflows are used at main on purpose",

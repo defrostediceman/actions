@@ -254,8 +254,8 @@ Renovate checks weekly and proposes only releases at least 7 days old. Patch, mi
 required checks pass. Here they don't, since a change here reaches every repository at once.
 
 Beyond the usual files, it updates images pinned by tag and digest in justfiles, and Go tools run by version, such as
-golangci-lint. The just and act versions here are pinned by checksum too: Renovate moves the version, then run
-`just repin` on its branch for the checksums.
+golangci-lint. The just and act versions here are pinned by checksum too. Renovate moves the version, and
+`just ci` fails until `just repin` on its branch writes the checksums the release publishes.
 
 ## Sums signing key
 
