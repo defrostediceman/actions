@@ -255,12 +255,12 @@ sysext out:
         for t in usr opt; do [[ ! -d $root/$t ]] || tops+=("$t"); done
         # the root too: one that is not labelled mounts as unlabeled_t, which an enforcing host may refuse
         {
-        label=$(matchpathcon -n -m dir /) && [[ $label =~ ^[a-z_]+:[a-z_]+:[a-z0-9_]+:s0 ]] || fail "no SELinux label for /: ${label:-}"
+        label=$(matchpathcon -n -m dir /) && [[ $label =~ ^[a-z_]+:[a-z_]+:[A-Za-z0-9_]+:s0 ]] || fail "no SELinux label for /: ${label:-}"
         printf "/ x security.selinux=%s\n" "$label"
         (cd "$root" && find "${tops[@]}" -printf "%y %p\n") | while read -r type path; do
             case $type in d) mode=dir ;; l) mode=lnk_file ;; f) mode=file ;; *) fail "/$path is neither a file, a directory nor a link" ;; esac
             label=$(matchpathcon -n -m "$mode" "/$path") || fail "no SELinux label for /$path"
-            [[ $label =~ ^[a-z_]+:[a-z_]+:[a-z0-9_]+:s0 ]] || fail "no SELinux label for /$path: $label"
+            [[ $label =~ ^[a-z_]+:[a-z_]+:[A-Za-z0-9_]+:s0 ]] || fail "no SELinux label for /$path: $label"
             printf "%s x security.selinux=%s\n" "$path" "$label"
         done
         } > "$root.pseudo"
@@ -280,7 +280,7 @@ sysext out:
         listing=$(LC_ALL=C awk '"'"'/^[^ ]+ (x [^ ]+|[A-Z]( .*)?)$/ { print; next } { exit }'"'"' /tmp/listing.pf)
         # every inode has a label, the root too; a hard link (L) is its target'"'"'s inode
         unlabelled=$(grep -a -oE "^[^ ]+ [A-KM-WYZa-wyz] " <<<"$listing" | cut -d" " -f1 | LC_ALL=C sort \
-            | comm -23 - <(grep -a -oE "^[^ ]+ x security\.selinux=[a-z_]+:[a-z_]+:[a-z0-9_]+:s0" <<<"$listing" | cut -d" " -f1 | LC_ALL=C sort))
+            | comm -23 - <(grep -a -oE "^[^ ]+ x security\.selinux=[a-z_]+:[a-z_]+:[A-Za-z0-9_]+:s0" <<<"$listing" | cut -d" " -f1 | LC_ALL=C sort))
         [[ -z $unlabelled ]] || fail "paths with no SELinux label: $(echo $unlabelled)"
         [[ $(cd "$check/root" && stat -c %u:%g "${tops[@]}" | sort -u) == 0:0 ]] || fail "not owned by root"
         echo "sysext: /out/$FILE, $(find "$check/root" ! -type d | wc -l) files, $(sed "s/$/;/" "$root/$release" | tr -d "\n")"'

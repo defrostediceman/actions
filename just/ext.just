@@ -284,7 +284,7 @@ ext-build out:
         while IFS="$tab" read -r type path; do
             case $type in d) mode=dir ;; l) mode=lnk_file ;; f) mode=file ;; esac
             label=$(matchpathcon -n -f "$fc" -m "$mode" "/$path") || fail "no SELinux label for /$path"
-            [[ $label =~ ^[a-z_]+:[a-z_]+:[a-z0-9_]+:s0$ ]] || fail "no SELinux label for /$path: $label"
+            [[ $label =~ ^[a-z_]+:[a-z_]+:[A-Za-z0-9_]+:s0$ ]] || fail "no SELinux label for /$path: $label"
             printf "/%s\t%s\n" "$path" "$label"
         done < /var/tmp/paths > /var/tmp/labels
         grep -qx "/${tab}system_u:object_r:root_t:s0" /var/tmp/labels || fail "the root would not be root_t: $(head -1 /var/tmp/labels)"
