@@ -280,7 +280,7 @@ sysext out:
         listing=$(LC_ALL=C awk '"'"'/^[^ ]+ (x [^ ]+|[A-Z]( .*)?)$/ { print; next } { exit }'"'"' /tmp/listing.pf)
         # every inode has a label, the root too; a hard link (L) is its target'"'"'s inode
         unlabelled=$(grep -a -oE "^[^ ]+ [A-KM-WYZa-wyz] " <<<"$listing" | cut -d" " -f1 | LC_ALL=C sort \
-            | comm -23 - <(grep -a -oE "^[^ ]+ x security\.selinux=[a-z_]+:[a-z_]+:[a-z0-9_]+:s0" <<<"$listing" | cut -d" " -f1 | LC_ALL=C sort))
+            | comm -23 - <(grep -a -oE "^[^ ]+ x security\.selinux=[a-z_]+:[a-z_]+:[A-Za-z0-9_]+:s0" <<<"$listing" | cut -d" " -f1 | LC_ALL=C sort))
         [[ -z $unlabelled ]] || fail "paths with no SELinux label: $(echo $unlabelled)"
         [[ $(cd "$check/root" && stat -c %u:%g "${tops[@]}" | sort -u) == 0:0 ]] || fail "not owned by root"
         echo "sysext: /out/$FILE, $(find "$check/root" ! -type d | wc -l) files, $(sed "s/$/;/" "$root/$release" | tr -d "\n")"'
