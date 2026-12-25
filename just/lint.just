@@ -45,7 +45,8 @@ lint:
     commits=$(git rev-list --reverse --no-merges "${range[@]}")
     n=0
     for c in $commits; do
-        git log -1 --format=%B "$c" | "${commitlint[@]}" || { echo "lint: commit $c" >&2; exit 1; }
+        # without the " (#12)" that GitHub adds to a title as it squash-merges
+        git log -1 --format=%B "$c" | sed -E '1s/ \(#[0-9]+\)$//' | "${commitlint[@]}" || { echo "lint: commit $c" >&2; exit 1; }
         n=$((n + 1))
     done
     echo "lint: $n commits ok"

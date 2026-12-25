@@ -213,6 +213,12 @@ test-lint:
     # cut inside the range: the last commit lints, a range back to the start does not
     ( cd "$t/depth2" && FROM=$(git rev-parse HEAD~1) TO=HEAD lint >/dev/null )
     ( cd "$t/depth2" && FROM=0000000000000000000000000000000000000000 TO=HEAD rejects "a range cut off inside" )
+    # a title may be 100 characters, not counting the number GitHub adds to it
+    long="feat: $(printf 'x%.0s' {1..94})"
+    git init -q -b main "$t/long" && git -C "$t/long" commit -q --allow-empty -m "$long (#123)"
+    ( cd "$t/long" && FROM=0000000000000000000000000000000000000000 lint >/dev/null )
+    git -C "$t/long" commit -q --allow-empty -m "${long}x (#123)"
+    ( cd "$t/long" && FROM=HEAD~1 rejects "a title over 100 characters, not counting its number" )
     # cut below FROM on a branch that left its line: "old work" would be linted
     git clone -q "file://$t/src" "$t/cut"
     git -C "$t/cut" fetch -q --depth 1 origin main
