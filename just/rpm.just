@@ -1,6 +1,35 @@
 fedora_image := shell(_pin, source_directory() / "../Containerfile", "fedora")
 rpm_key := source_directory() / "../RPM-GPG-KEY-defrostediceman"
 
+# Packs files that are already built into an RPM for x86_64 & one for aarch64, unsigned, in DIR:
+# <name>-<version>-<release>.<arch>.rpm. SPEC is the project's spec file, which finds the binaries in
+# %{dist_dir}, DIR, such as %{dist_dir}/tool-linux-%{goarch} (amd64 or arm64), and other files in %{_sourcedir}, the
+# working directory.
+# VERSION is SemVer without a v, and the spec's %{version}: a prerelease gets a ~, to sort before its release.
+# The files are packed as they are, not stripped, and dated SOURCE_DATE_EPOCH or the last commit. Reproducible for
+# one build of its tools image, which has that day's Fedora packages.
+[group('rpm')]
+[positional-arguments]
+rpm-build spec version dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    spec=$(realpath -e -- "$1") version=$2 dir=$(realpath -e -- "$3")
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "rpm-build: not a version: '$version'" >&2; exit 1; }
+    epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || true)}
+    [[ -n $epoch ]] || { echo "rpm-build: set SOURCE_DATE_EPOCH: there is no commit to take the time from" >&2; exit 1; }
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image rpm)
+    # label=disable, not :z, which would relabel the caller's files
+    podman run --rm --network=none --security-opt label=disable -e SOURCE_DATE_EPOCH="$epoch" -e VERSION="$version" \
+        -v "$PWD:/src:ro" -v "$spec:/rpm.spec:ro" -v "$dir:/dir" "$image" bash -euo pipefail -c '
+        v=${VERSION/-/\~}
+        for arch in amd64:x86_64 arm64:aarch64; do
+            # the file name keeps the "-": GitHub renames a "~"
+            rpmbuild -bb --quiet --target "${arch#*:}" -D "goarch ${arch%:*}" -D "version ${v//-/_}" -D "dist_dir /dir" -D "_sourcedir /src" \
+                -D "_rpmdir /dir" -D "_rpmfilename %%{NAME}-$VERSION-%%{RELEASE}.%%{ARCH}.rpm" -D "_buildhost rpm-build" \
+                -D "use_source_date_epoch_as_buildtime 1" -D "build_mtime_policy clamp_to_source_date_epoch" \
+                -D "debug_package %{nil}" -D "__os_install_post %{nil}" /rpm.spec
+        done'
+
 # Signs every RPM in DIR with the shared post-quantum key, RPM_SIGNING_KEY, as rpm 6's v6
 # signatures, then checks each against the published RPM-GPG-KEY-defrostediceman: a key that is
 # not its private half fails. RPM_SIGN_TEST=1 signs with a key made for the run instead, checked

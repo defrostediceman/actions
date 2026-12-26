@@ -15,3 +15,22 @@ import 'release.just'
 import 'rpm.just'
 import 'sysext.just'
 import 'runner.just'
+
+# The image of a recipe's tools, built here from Containerfile's STAGE once for each version of that file, and printed
+[private]
+_tools-image stage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo=localhost/defrostediceman-actions-{{ stage }}
+    image=$repo:$(sha256sum < "{{ containerfile }}" | cut -c1-16)
+    if ! podman image exists "$image"; then
+        context=$(mktemp -d)
+        trap 'rm -rf -- "$context"' EXIT
+        # not dated by a caller, or it would count as an old one below
+        env -u SOURCE_DATE_EPOCH podman build -q --target {{ stage }} -t "$image" -f "{{ containerfile }}" "$context" >/dev/null
+        # the images of older versions of Containerfile, unless another run may be using one: only
+        # after a week, & without -f, which would take its containers too
+        podman images --format '{{{{.Repository}}:{{{{.Tag}}' --filter "reference=$repo" --filter until=168h | grep -vxF "$image" \
+            | xargs -rn1 podman rmi >/dev/null 2>&1 || true
+    fi
+    printf '%s\n' "$image"

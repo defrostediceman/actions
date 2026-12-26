@@ -236,12 +236,43 @@ test-rpm-build dir:
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p "{{ dir }}"
-    podman run --rm --security-opt label=disable -v "$(realpath "{{ dir }}"):/out" {{ fedora_image }} bash -euo pipefail -c '
-        dnf -q install -y rpm-build >/dev/null
+    podman run --rm --security-opt label=disable -v "$(realpath "{{ dir }}"):/out" "$(just --justfile just/shared.just _tools-image rpm)" bash -euo pipefail -c '
         printf "%s\n" "Name: rpm-sign-test" "Version: 1" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
             "%description" "test" "%files" > /tmp/t.spec
         rpmbuild -bb --define "_rpmdir /tmp/rpms" /tmp/t.spec >/dev/null 2>&1
         cp /tmp/rpms/noarch/*.rpm /out/'
+
+# Run in CI: rpm-build packs a project's files, as they are, for both architectures, the same each time, with a
+# prerelease that sorts before its release, and refuses what is no version
+test-rpm-recipe:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' EXIT
+    echo docs > "$t/README"
+    printf '%s\n' 'Name: tool' 'Version: %{version}' 'Release: 1' 'Summary: test' 'License: MIT' '%description' 'test' '%install' \
+        'install -D -m 0755 %{dist_dir}/tool-linux-%{goarch} %{buildroot}/usr/bin/tool' \
+        'install -D -m 0644 %{_sourcedir}/README %{buildroot}/usr/share/tool/README' \
+        '%files' '/usr/bin/tool' '%dir /usr/share/tool' '/usr/share/tool/README' > "$t/tool.spec"
+    build() { SOURCE_DATE_EPOCH=1700000000 just --justfile just/shared.just --working-directory "$t" rpm-build tool.spec "$@"; }
+    for d in a b; do
+        mkdir "$t/$d"
+        for a in amd64 arm64; do echo "$a" > "$t/$d/tool-linux-$a"; done
+        build 1.0.0-rc.1 "$t/$d"
+    done
+    diff -r "$t/a" "$t/b"
+    podman run --rm --network=none --security-opt label=disable -v "$t/a:/a:ro" {{ fedora_image }} bash -euo pipefail -c '
+        for pair in amd64:x86_64 arm64:aarch64; do
+            r=/a/tool-1.0.0-rc.1-1.${pair#*:}.rpm
+            [[ $(rpm -qp --nosignature --qf "%{NEVRA} %{BUILDTIME}" "$r") == "tool-1.0.0~rc.1-1.${pair#*:} 1700000000" ]]
+            [[ $(rpm -qlp --nosignature "$r") == $(printf "%s\n" /usr/bin/tool /usr/share/tool /usr/share/tool/README) ]]
+            mkdir "/${pair%:*}"
+            rpm2archive -n < "$r" | tar -x -C "/${pair%:*}"
+            [[ $(<"/${pair%:*}/usr/bin/tool") == "${pair%:*}" ]]
+        done'
+    if out=$(build v1.0.0 "$t/a" 2>&1); then echo "test-rpm-recipe: accepted v1.0.0" >&2; exit 1; fi
+    grep -q "not a version" <<<"$out"
+    echo "test-rpm-recipe: ok"
 
 # Run in CI: rpm-sign signs a built RPM with a key made for the run, again with only the new key's
 # signature left, and refuses test signing on a release tag, a key that is not the published one's
@@ -286,7 +317,7 @@ test-sysext:
         if out=$(sysext "$@" 2>&1); then echo "test-sysext: accepted $why" >&2; exit 1; fi
         grep -q "$why" <<<"$out" || { echo "test-sysext: refused, but not for $why: $out" >&2; exit 1; }
     }
-    image=$(just --justfile just/shared.just _sysext-image)
+    image=$(just --justfile just/shared.just _tools-image sysext)
     inspect() { podman run --rm --security-opt label=disable -v "$dir/out:/out:ro" "$image" bash -euo pipefail -c "$1"; }
 
     # from a tree, the same bytes twice, for any architecture or one
@@ -312,8 +343,7 @@ test-sysext:
 
     # from an RPM, for one Fedora release
     mkdir "$dir/rpms" "$dir/sgid"
-    podman run --rm --security-opt label=disable -v "$dir/rpms:/out" -v "$dir/sgid:/sgid" {{ fedora_image }} bash -euo pipefail -c '
-        dnf -q install -y rpm-build >/dev/null
+    podman run --rm --security-opt label=disable -v "$dir/rpms:/out" -v "$dir/sgid:/sgid" "$(just --justfile just/shared.just _tools-image rpm)" bash -euo pipefail -c '
         printf "%s\n" "Name: sysext-test" "Version: 1" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
             "%description" "test" "%install" "install -D -m 0644 /dev/null %{buildroot}/usr/share/sysext-test/data" \
             "%files" "/usr/share/sysext-test/data" > /tmp/t.spec
@@ -465,7 +495,7 @@ test-ext:
         grep -q -- "$why" <<<"$out" || { echo "test-ext: refused, but not for $why: $out" >&2; exit 1; }
     }
     case $(uname -m) in x86_64) native=x86-64 other=arm64 ;; aarch64) native=arm64 other=x86-64 ;; esac
-    image=$(just --justfile just/shared.just _ext-image)
+    image=$(just --justfile just/shared.just _tools-image ext)
 
     # from a tree, the same bytes twice
     install -D -m 0755 /dev/stdin "$dir/sx/usr/bin/ext-test-hello" <<< $'#!/bin/sh\necho ext-test-ok'
@@ -584,8 +614,7 @@ test-ext:
     refuses "the image has no /etc/systemd/system/other.service" build EXT_KIND=confext EXT_NAME=x EXT_TREE="$dir/cx" EXT_RESTART_UNITS=other.service
     # a setuid root file, & a setgid file of the tty group, which the base lists in /usr/lib/group only, not /etc
     mkdir "$dir/suid" "$dir/sgid" "$dir/up"
-    podman run --rm --security-opt label=disable -v "$dir/suid:/suid" -v "$dir/sgid:/sgid" -v "$dir/up:/up" {{ fedora_image }} bash -euo pipefail -c '
-        dnf -q install -y rpm-build >/dev/null
+    podman run --rm --security-opt label=disable -v "$dir/suid:/suid" -v "$dir/sgid:/sgid" -v "$dir/up:/up" "$(just --justfile just/shared.just _tools-image rpm)" bash -euo pipefail -c '
         for p in tzdata:9999: ext-up:1:tzdata; do
             IFS=: read -r n v r <<< "$p"
             printf "%s\n" "Name: $n" "Version: $v" "Release: 1" "Summary: test" "License: MIT" "BuildArch: noarch" \
@@ -716,7 +745,7 @@ test-module:
     }
     sign() { just --justfile just/shared.just --working-directory . module-sign "$@"; }
     build() { env SOURCE_DATE_EPOCH=1700000000 EXT_NAME=mod EXT_VERSION=1 "$@" just --justfile just/shared.just --working-directory . ext-build "$dir/out"; }
-    image=$(just --justfile just/shared.just _ext-image)
+    image=$(just --justfile just/shared.just _tools-image ext)
     base=ghcr.io/defrostediceman/fedora-bootc:45
     podman pull -q "$base" >/dev/null
     mkdir -p "$dir/packed" "$dir/fedora/usr/lib/modules/test" "$dir/mine/usr/lib/modules/test" "$dir/unsigned/usr/lib/modules/test"

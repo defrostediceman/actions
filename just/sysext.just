@@ -84,25 +84,6 @@ _restart_units_check := '''
 '''
 
 
-# The image with the tools that build a sysext, built here from Containerfile's sysext stage once
-# for each version of that file, and printed
-[private]
-_sysext-image:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    repo=localhost/defrostediceman-actions-sysext
-    image=$repo:$(sha256sum < "{{ containerfile }}" | cut -c1-16)
-    if ! podman image exists "$image"; then
-        context=$(mktemp -d)
-        trap 'rm -rf -- "$context"' EXIT
-        podman build -q --target sysext -t "$image" -f "{{ containerfile }}" "$context" >/dev/null
-        # the images of older versions of Containerfile, unless another run may be using one: only
-        # after a week, & without -f, which would take its containers too
-        podman images --format '{{{{.Repository}}:{{{{.Tag}}' --filter "reference=$repo" --filter until=168h | grep -vxF "$image" \
-            | xargs -rn1 podman rmi >/dev/null 2>&1 || true
-    fi
-    printf '%s\n' "$image"
-
 # Builds a systemd-sysext image, OUT/NAME-VERSION[-ARCH].raw, from SYSEXT_TREE (a directory that
 # holds usr/ and/or opt/) or SYSEXT_RPMS (RPM files or directories of them, unpacked together):
 # a zstd squashfs, owned by root, with the SELinux labels Fedora's policy gives each path, and an
@@ -186,7 +167,7 @@ sysext out:
         epoch=$(git log -1 --format=%ct 2>/dev/null) || fail "set SOURCE_DATE_EPOCH: there is no commit to take the time from"
     fi
     [[ -z $epoch || $epoch =~ ^[0-9]+$ ]] || fail "SOURCE_DATE_EPOCH is not a number: '$epoch'"
-    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _sysext-image)
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image sysext)
     # label=disable, not :z, which would relabel the caller's files
     podman run --rm --security-opt label=disable "${mounts[@]}" \
         -e NAME="$name" -e FILE="$file" -e ARCH="$arch" -e ID="$id" -e VERSION_ID="$version_id" -e LEVEL="$level" -e EPOCH="$epoch" \

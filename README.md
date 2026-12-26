@@ -152,6 +152,23 @@ promote.yaml compares the draft with what was signed only at the end. A job that
 & signs or publishes that, such as a container image, must check the file first, with the `gh attestation verify`
 command above: anything with write access to the repository could have changed the draft since.
 
+## Building RPMs
+
+`rpm-build` packs files that are already built, such as Go binaries, into an RPM for x86_64 and one for aarch64, with
+`rpmbuild`. A project keeps a spec file, and calls the recipe from the one that writes its release's files:
+
+```bash
+just --justfile "$actions/just/shared.just" --working-directory . rpm-build packaging/tool.spec "$version" dist
+```
+
+- `$actions` is a clone of this repository's `main`. `$version` is SemVer without its `v`.
+- `dist` holds the binaries, and gets the RPMs: `tool-1.2.3-1.x86_64.rpm`.
+- In the spec file, `Version` is `%{version}`. `%install` takes the binary from `%{dist_dir}`, such as
+  `%{dist_dir}/tool-linux-%{goarch}` (`amd64` or `arm64`), and other files from `%{_sourcedir}`, the project's root.
+- Files are packed as they are, not stripped, and dated `SOURCE_DATE_EPOCH` or the last commit. Reproducible for one
+  build of its tools image, which has that day's Fedora packages.
+- The RPMs are unsigned: the release workflow, or `rpm-sign`, signs them.
+
 ## Extensions
 
 `ext` writes a disk image of three partitions: the erofs data, its dm-verity hash tree, and the signature of the root

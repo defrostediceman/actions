@@ -46,7 +46,7 @@ module-sign dir:
         cert=$(realpath -e -- "$MODULE_CERT")
         mounts+=(-v "$cert:/cert/given:ro")
     fi
-    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _ext-image)
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image ext)
     podman run --rm --network=none --security-opt label=disable "${mounts[@]}" -e MODULE_SIGNING_KEY -e TEST="$test" "$image" bash -euo pipefail -c '
         fail() { echo "module-sign: $*" >&2; exit 1; }
         {{ _module_sigtail }}

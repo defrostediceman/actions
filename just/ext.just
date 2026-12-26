@@ -1,25 +1,6 @@
 # The ext recipes: a systemd-sysext or systemd-confext image as a verity-signed disk image (DDI), for systemd's
 # signed image policy, and published as a signed OCI artifact for stowah.
 
-# The image with the tools that build, sign & publish an extension, built here from Containerfile's ext stage
-# once for each version of that file, and printed
-[private]
-_ext-image:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    repo=localhost/defrostediceman-actions-ext
-    image=$repo:$(sha256sum < "{{ containerfile }}" | cut -c1-16)
-    if ! podman image exists "$image"; then
-        context=$(mktemp -d)
-        trap 'rm -rf -- "$context"' EXIT
-        podman build -q --target ext -t "$image" -f "{{ containerfile }}" "$context" >/dev/null
-        # the images of older versions of Containerfile, unless another run may be using one: only
-        # after a week, & without -f, which would take its containers too
-        podman images --format '{{{{.Repository}}:{{{{.Tag}}' --filter "reference=$repo" --filter until=168h | grep -vxF "$image" \
-            | xargs -rn1 podman rmi >/dev/null 2>&1 || true
-    fi
-    printf '%s\n' "$image"
-
 # Builds an extension image, OUT/NAME-VERSION[-ARCH].raw (or EXT_FILE), from EXT_TREE, a directory of files, and
 # for a sysext also EXT_PACKAGES & EXT_RPMS, installed with mkosi onto EXT_BASE: only what they add ships. Its
 # verity signature partition is left empty, for ext-sign. EXT_KIND is sysext, the default, whose tree holds usr/
@@ -131,7 +112,7 @@ ext-build out:
             cp -- "$f" "$work/rpms/"
         done
     done
-    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _ext-image)
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image ext)
     labels=()
     if [[ $install == true ]]; then
         if [[ $base == localhost/* ]]; then
@@ -372,7 +353,7 @@ ext-sign image:
         cert=$(realpath -e -- "$EXT_CERT")
         mounts+=(-v "$cert:/cert/cert.pem:ro")
     fi
-    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _ext-image)
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image ext)
     # the key reaches the container by name, never in a command line
     podman run --rm --network=none --security-opt label=disable "${mounts[@]}" -e EXT_SIGNING_KEY -e TEST="$test" \
         -e FILE="${img##*/}" "$image" bash -euo pipefail -c '
@@ -479,7 +460,7 @@ ext-publish image:
         [[ -n "${EXT_SIGSTORE_PUB:-}" ]] || fail "EXT_SIGSTORE_PUB, the public key's file, is not set"
         mounts+=(-v "$(realpath -e -- "$EXT_SIGSTORE_PUB"):/pub/key.pub:ro")
     fi
-    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _ext-image)
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image ext)
     # host networking, for a registry on localhost; the secrets reach the container by name
     podman run --rm --network=host --security-opt label=disable "${mounts[@]}" -e EXT_SIGSTORE_KEY -e EXT_SIGSTORE_PASSPHRASE \
         -e EXT_REGISTRY_USER -e EXT_REGISTRY_TOKEN -e TEST="$test" -e FILE="${img##*/}" -e REPO="$repo" -e TLS="$tls" \
