@@ -49,7 +49,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   tag:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: write
@@ -133,7 +133,7 @@ draft must keep exactly its files: promote.yaml refuses any other.
 ```yaml
   try:
     needs: release
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
