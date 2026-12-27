@@ -205,6 +205,11 @@ jobs:
       - uses: ./mkosi
         with:
           run: build motd
+      # & as root, whom AppArmor treats otherwise
+      - uses: ./mkosi
+        with:
+          run: build hello
+          root: true
 
   ext:
     name: Ext (${{ matrix.runner }})

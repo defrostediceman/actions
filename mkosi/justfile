@@ -8,7 +8,8 @@ set script-interpreter := ["bash", "-euo", "pipefail"]
 
 native := if arch() == "aarch64" { "arm64" } else { "x86-64" }
 shared := source_directory()
-run := "podman run -i --rm --security-opt label=disable"
+# Without apparmor=unconfined, mkosi may not mount in a container of root's on Ubuntu. Elsewhere it changes nothing
+run := "podman run -i --rm --security-opt label=disable --security-opt apparmor=unconfined"
 image := "localhost/extension-tools:" + sha256_file(shared / "Containerfile")
 tools := image + " bash -euo pipefail -s"
 manual := "/usr/lib/python3*/site-packages/mkosi/resources/man/mkosi.1.md"
