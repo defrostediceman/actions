@@ -9,6 +9,10 @@
   ],
   "timezone": "Europe/London",
   "minimumReleaseAge": "7 days",
+  "vulnerabilityAlerts": {
+    "description": "A fix is released, where a chore is not",
+    "semanticCommitType": "fix"
+  },
   "postUpdateOptions": [
     "gomodTidy"
   ],

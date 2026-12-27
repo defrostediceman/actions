@@ -270,6 +270,9 @@ commitlint from="origin/main" to="HEAD":
 Renovate checks weekly and proposes only releases at least 7 days old. Patch, minor and digest updates merge once the
 required checks pass. Here they don't, since a change here reaches every repository at once.
 
+Updates are titled `chore`, or `ci` for actions, which release nothing. One that mends a known vulnerability, from
+GitHub's Dependabot alerts, comes at once and is titled `fix`, so that it is released.
+
 Beyond the usual files, it updates images pinned by tag and digest in justfiles, and Go tools run by version, such as
 golangci-lint. The just and act versions here are pinned by checksum too. Renovate moves the version, and
 `just ci` fails until `just repin` on its branch writes the checksums the release publishes.
