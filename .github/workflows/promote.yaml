@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   promote:
     name: Publish
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # one run at a time makes or publishes a tag's draft
     concurrency:

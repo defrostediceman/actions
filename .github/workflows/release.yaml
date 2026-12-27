@@ -42,7 +42,7 @@ permissions: {}
 jobs:
   verify:
     name: Verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -66,7 +66,7 @@ jobs:
   check:
     name: Check
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
@@ -92,7 +92,7 @@ jobs:
   build:
     name: Build
     needs: [verify, check]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
@@ -126,7 +126,7 @@ jobs:
   sign:
     name: Sign
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     # holds RPM_SIGNING_KEY & SUMS_SIGNING_KEY, for v* tags only
     environment: release
@@ -192,7 +192,7 @@ jobs:
   draft:
     name: Draft
     needs: sign
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     # one run at a time makes or publishes a tag's draft
     concurrency:
@@ -220,7 +220,7 @@ jobs:
     name: Publish
     if: inputs.promote
     needs: [sign, draft]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # one run at a time makes or publishes a tag's draft
     concurrency:
