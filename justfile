@@ -170,6 +170,7 @@ test-podman major=`sed -n 's/^    default: "\(.*\)"$/\1/p' setup-podman/action.y
     if [[ "${ACT:-}" != true ]]; then
         grep -q cgroupfs ~/.config/containers/containers.conf
         die() { echo "test-podman: $1" >&2; exit 1; }
+        ! sudo grep -q '^unpriv_bwrap ' /sys/kernel/security/apparmor/profiles || die "AppArmor still limits bwrap"
         version=$(sed -nE 's/^FROM [^:@]+:([0-9.]+)@sha256:.*/\1/p' "setup-podman/{{ major }}/Containerfile")
         [[ "$version" == "{{ major }}".* ]] || die "podman {{ major }} is pinned to '$version'"
         dir=$(mktemp -d)
