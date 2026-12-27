@@ -1,4 +1,4 @@
-# Readies rootless podman, which the runner must have: user namespaces allowed, cgroupfs & a file event log; under act, nothing
+# Readies rootless podman, which the runner must have: user namespaces & bwrap allowed, cgroupfs & a file event log; under act, nothing
 [group('runner')]
 setup-podman:
     #!/usr/bin/env bash
@@ -11,6 +11,10 @@ setup-podman:
     if [[ "${ACT:-}" != true ]]; then
         sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0 \
             || echo "::warning::could not allow unprivileged user namespaces; rootless podman may fail"
+        # Ubuntu 26.04 takes every capability from what bwrap starts, in containers too: rpm-ostree's image builds need them
+        bwrap=/etc/apparmor.d/bwrap-userns-restrict
+        [[ ! -f "$bwrap" ]] || sudo apparmor_parser -R "$bwrap" \
+            || echo "::warning::could not lift AppArmor's limits on bwrap; image builds may fail"
         mkdir -p ~/.config/containers
         printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > ~/.config/containers/containers.conf
     fi
