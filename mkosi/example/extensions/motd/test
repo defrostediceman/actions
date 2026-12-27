@@ -1,0 +1,1 @@
+grep -q confext /etc/motd.d/example

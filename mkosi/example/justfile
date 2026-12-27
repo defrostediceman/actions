@@ -1,0 +1,5 @@
+# For a repository of your own, the commit of defrostediceman/actions goes here in place of `..`: README.md has that recipe
+
+# Run a command of mkosi/justfile here: `just ext build hello`
+ext *args:
+    @just -f ../justfile -d . {{ args }}

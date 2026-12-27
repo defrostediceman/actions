@@ -1,0 +1,37 @@
+name: Mkosi
+description: Run a command of mkosi/justfile on the extensions in this repository's extensions/ folder, such as "each build test". Needs podman, 5 or later
+inputs:
+  run:
+    description: "What to run, as you would after just -f mkosi/justfile: build NAME, or each build test"
+    required: true
+  root:
+    description: "true: as root, for a runner whose user has no podman, or for an OS image that only root's podman has"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # setup-just's step, word for word: the pinned just, from this commit of these actions
+    - shell: bash
+      run: |
+        v=1.59.0 dir=$RUNNER_TEMP/just
+        case $(uname -m) in
+            x86_64) arch=x86_64 sum=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e ;;
+            aarch64) arch=aarch64 sum=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d ;;
+            *) echo "::error::no just for $(uname -m)"; exit 1 ;;
+        esac
+        if [[ $("$dir/just" --version 2>/dev/null) != "just $v" ]]; then
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 -o "$dir/just.tgz" "https://github.com/casey/just/releases/download/$v/just-$v-$arch-unknown-linux-musl.tar.gz"
+            echo "$sum  $dir/just.tgz" | sha256sum -c --quiet -
+            tar -xzf "$dir/just.tgz" -C "$dir" just
+            "$dir/just" --version
+        fi
+        echo "$dir" >> "$GITHUB_PATH"
+    - shell: bash
+      env:
+        RUN: ${{ inputs.run }}
+        SUDO: ${{ inputs.root == 'true' && 'sudo -E env -u XDG_RUNTIME_DIR' || '' }}
+      # both are lists of words
+      run: |
+        # shellcheck disable=SC2086
+        $SUDO "$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/justfile" --working-directory "$GITHUB_WORKSPACE" $RUN
