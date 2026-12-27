@@ -1,0 +1,335 @@
+# Builds systemd extensions with mkosi, each from a folder in extensions/, tests them, signs them & publishes them. README.md
+# is the guide. It needs podman & just.
+#
+# Each step runs in a container: the shell between << 'EOF' & EOF is what runs in there.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set script-interpreter := ["bash", "-euo", "pipefail"]
+
+native := if arch() == "aarch64" { "arm64" } else { "x86-64" }
+shared := source_directory()
+run := "podman run -i --rm --security-opt label=disable"
+image := "localhost/extension-tools:" + sha256_file(shared / "Containerfile")
+tools := image + " bash -euo pipefail -s"
+manual := "/usr/lib/python3*/site-packages/mkosi/resources/man/mkosi.1.md"
+again := quote(just_executable()) + " -f " + quote(source_file()) + " -d ."
+
+_default:
+    @{{ again }} --list --unsorted
+
+# Build it into output/, unsigned: no key is needed. ARCH is x86-64 or arm64
+[script]
+build name arch=native: (_check name arch) _tools
+    fail() { echo "build {{ name }}: $*" >&2; exit 1; }
+    config=$({{ again }} _config {{ name }})
+    eval "$config"
+    [[ $kind == sysext || -z $packages ]] || fail "a confext only has files in /etc. Packages go in a sysext"
+    [[ {{ arch }} == {{ native }} || -z $packages$kernel ]] || fail "packages & a kernel are for one architecture: build this on {{ arch }}"
+    out=output/{{ name }}-{{ arch }}
+    rm -rf "$out" && mkdir -p "$out"
+    podman pull -q --policy=newer "$base" > /dev/null
+    if [[ -e extensions/{{ name }}/Containerfile ]]; then
+        # COPY takes anything in the repository but these. RUN --mount=type=bind sees them all the same: give it one file, never the
+        # whole folder, in a step that downloads or compiles
+        podman build -q --platform linux/{{ replace(arch, "x86-64", "amd64") }} --build-arg BASE="$base" --build-arg VERSION="$version" --ignorefile <(printf '%s\n' keys output .git) \
+            --output "type=tar,dest=$out/tree.tar" -f extensions/{{ name }}/Containerfile . > /dev/null
+    fi
+    {{ run }} -v /var/tmp --mount "type=image,src=$base,dst=/base" -v "$PWD/extensions:/extensions:ro" -v {{ quote(shared) }}:/shared:ro -v "$PWD/$out:/out" \
+        -e base="$base" -e kind="$kind" -e version="$version" -e packages="$packages" -e kernel="$kernel" -e trees="$trees" -e scripts="$scripts" -e DEBUG {{ tools }} << 'EOF'
+    fail() { rm -f /out/*; echo "build {{ name }}: $*" >&2; exit 1; }
+    umask 022
+    # A copy that scripts may write in. Its files are root's, & writable by root alone, whatever git's umask was
+    mkdir /var/tmp/{extensions,shared,out}
+    tar -C /extensions --owner=0 --group=0 --mode=u=rwX,go=rX -c . | tar -C /var/tmp/extensions -x
+    cp -r /shared/. /var/tmp/shared
+    cd /var/tmp/extensions/{{ name }}
+    if [[ -e /out/tree.tar ]]; then
+        # what the Containerfile makes joins the files here, which win
+        mkdir -p mkosi.extra && tar -C mkosi.extra --skip-old-files -xf /out/tree.tar && rm /out/tree.tar
+    fi
+    odd=$(find . ! -type f ! -type d ! -type l) # mkosi would wait for ever for something to come out of a pipe
+    [[ -z $odd ]] || fail "these are no files, folders or links: $odd"
+    # What mkfs.erofs & mkosi.postinst need of the OS. mkosi shows them /usr of this container, but not /base
+    mkdir /usr/share/os && cp /base/etc/selinux/targeted/contexts/files/file_contexts* /usr/share/os/
+
+    # The files of ExtraTrees=, for `checks` to look that none is lost
+    for t in $trees; do find "${t%%:*}" ! -type d -printf "${t#*:}/%P\n" | sed 's|/$||'; done > /usr/share/os/files
+
+    name={{ name }} args=(--distribution=custom) # which has no packages
+    os() { sed -nE "s/^$1=\"?([^\"]*)\"?$/\1/p" /base/usr/lib/os-release; }
+    if [[ -n $kernel ]]; then
+        # Its name has the kernel, so that a machine can hold the next one's too
+        level=$(os "${kind^^}_LEVEL")
+        [[ -n $level ]] || fail "the os-release of $base must have its kernel's version as ${kind^^}_LEVEL"
+        name+=-$level
+        [[ $kind == sysext ]] && lib=usr/lib || lib=etc
+        printf '%s\n' "ID=$(os ID)" "VERSION_ID=$(os VERSION_ID)" "${kind^^}_LEVEL=$level" |
+            install -D -m 0644 /dev/stdin "mkosi.extra/$lib/extension-release.d/extension-release.$name"
+    fi
+    if [[ -n $packages ]]; then
+        # mkosi adds the packages to the OS, in an overlay, & keeps what is new. The kernel allows no overlay on podman's /base
+        cp -a /base /var/tmp/base
+        rpm --root /var/tmp/base -qa | sort > /usr/share/os/packages
+        args=(--base-tree=/var/tmp/base --overlay=yes --distribution=fedora --release="$(os VERSION_ID)")
+        # Fedora lets its mirrors be some days behind, but a new build mustn't bring back older packages. Without the older
+        # dates in its list of mirrors, dnf goes on until it has one that isn't behind
+        curl -fsSL --retry 5 --retry-all-errors -o /var/tmp/mirrors "https://mirrors.fedoraproject.org/metalink?repo=updates-released-f$(os VERSION_ID)&arch=$(uname -m)"
+        sed '/<mm0:alternates>/,/<\/mm0:alternates>/d' /var/tmp/mirrors > /var/tmp/shared/mkosi.sandbox/etc/dnf/updates.metalink
+    fi
+    # IDs come from the name, to be the same from one build to the next. Our scripts come after the extension's own
+    mkosi --include=/var/tmp/shared --include=/var/tmp/extensions --architecture={{ arch }} --output="$name" --output-directory=/var/tmp/out \
+        ${version:+--image-id="$name" --image-version="$version"} --seed="$(uuidgen --sha1 --namespace @dns --name "$name-{{ arch }}")" \
+        --build-sources=. ${scripts:+--build-script=/shared/after-build} --finalize-script=/shared/checks ${DEBUG:+--debug} "${args[@]}" build 2>&1 | tee /var/tmp/log
+    mv "/var/tmp/out/$name.raw" /out/
+    ! grep '^note: ' /var/tmp/log > /dev/null || { echo && grep '^note: ' /var/tmp/log; } # again, where they are seen
+    EOF
+    echo "built $(stat -c '%n, %s bytes' "$out"/*.raw)"
+
+# Merge it in a container of the OS & run its test. It asks for root (sudo, or run0), as the kernel checks images for root alone
+[script]
+test name arch=native: (_check name arch)
+    config=$({{ again }} _config {{ name }})
+    eval "$config"
+    out=output/{{ name }}-{{ arch }} src=extensions/{{ name }} certificate=()
+    image=$({{ again }} _image {{ name }} {{ arch }})
+    rm -f "$out/tested"
+    [[ -e $src/test ]] || { echo "there is no $src/test: a bash script that runs where the extension is merged" >&2; exit 1; }
+    # folders too: the time of one changes as a file in it is deleted
+    [[ -z $(find extensions -newer "$image" -print -quit) ]] || echo "note: something in extensions/ changed after this was built. If it is part of {{ name }}: just ext build {{ name }}"
+    [[ ! -e keys/extension.crt ]] || certificate=(-v "$(realpath keys/extension.crt):/extension.crt:ro")
+    {{ if `id -u` == "0" { "" } else { `command -v sudo || echo run0` } }} {{ run }} --privileged --network=none --pull=newer --tmpfs /run -v /dev:/dev -v "$image:/image.raw:ro" \
+        -v "$PWD/$src:/src:ro" -v "$(realpath "$src/test"):/test:ro" "${certificate[@]}" -e kind="$kind" -e name="$(basename "$image" .raw)" "$base" bash -euo pipefail -s << 'EOF' 2>&1 | cat # run0 can't write to a file itself, for SELinux
+    fail() { echo "FAIL $name: $*" >&2; exit 1; }
+    # Look inside first
+    in=$(mktemp -d)
+    start=$(sfdisk -qlo Start /image.raw | sed -n 2p)
+    mount -t erofs -o "ro,loop,offset=$((start * 512))" /image.raw "$in" || fail "it can't be read: it is damaged"
+    # A folder over a link of the OS, or a link or a file over a folder, would hide all that is there
+    over=$(cd "$in" && find . -printf '%y /%P\n' | while read -r type f; do
+        if [[ $type == d ]]; then [[ ! -L $f ]]; else [[ ! -d $f || -L $f ]]; fi || echo "$f"
+    done)
+    [[ -z $over ]] || fail "it has a folder where the OS has a link, or the reverse, & would hide what is there: $over"
+    # Each path, the root too, must have the SELinux label the OS's policy gives it
+    labels=$(setfiles -F -m -n -v -r "$in" /etc/selinux/targeted/contexts/files/file_contexts "$in" 2>&1) || fail "its labels can't be read: $labels"
+    [[ -z $labels ]] || fail "wrong SELinux labels: $(head -5 <<< "$labels")"
+    # The kernel checks each part as it is read, so read all of it
+    (cd "$in" && find . -type f -printf '/%P\n') > /files
+    umount "$in"
+
+    there=/run/extensions release=/usr/lib/extension-release.d/extension-release.$name
+    [[ $kind == sysext ]] || there=/run/confexts release=/etc/extension-release.d/extension-release.$name
+    mkdir -p $there && ln -s /image.raw "$there/$name.raw"
+    mount --make-rshared / # systemd mounts it in a namespace of its own, & this one must see that
+    merge() { "systemd-$kind" refresh --no-reload --mutable=no "$@" > /tmp/log 2>&1 && [[ -e $release ]]; }
+    if sfdisk -qlo Name /image.raw | grep -q verity-sig; then
+        # as on a machine that takes no others, & trusts this certificate alone
+        [[ -e /extension.crt ]] || fail "it is signed, but keys/extension.crt is missing"
+        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
+        install -D -m 0644 /extension.crt /run/verity.d/extension.crt
+        merge --image-policy=root=signed+absent:usr=signed+absent || { cat /tmp/log; fail "it doesn't merge, though its certificate is trusted"; }
+    else
+        merge --image-policy='*' || { cat /tmp/log; fail "it doesn't merge"; }
+    fi
+    while read -r f; do cat "$f" > /dev/null || fail "$f is damaged"; done < /files
+    bash -euo pipefail -x /test > /tmp/log 2>&1 < /dev/null || { cat /tmp/log; fail "its test"; }
+    echo "ok   $name: merges, is labelled & passes its test"
+    EOF
+    touch "$out/tested" # `publish` looks for it. A build starts with an empty folder, so it is never of an older one
+
+# Sign it & push it to REGISTRY, once it has passed `test`, unless it is there already. `podman login` first
+[script]
+publish name arch=native: (_check name arch) _tools
+    config=$({{ again }} _config {{ name }})
+    eval "$config"
+    [[ -n $registry ]] || { echo "there is no REGISTRY in extensions/mkosi.conf, such as REGISTRY=ghcr.io/you" >&2; exit 1; }
+    [[ -e keys/registry.key ]] || { echo "there is no keys/registry.key: just ext keygen" >&2; exit 1; }
+    image=$({{ again }} _image {{ name }} {{ arch }}) login=()
+    if [[ ! -e ${image%/*}/tested ]]; then
+        [[ {{ arch }} != {{ native }} ]] || { echo "it hasn't passed its test since it was built: just ext test {{ name }}" >&2; exit 1; }
+        echo "note: this publishes {{ name }} for {{ arch }} untested, as this computer is another"
+    fi
+    {{ again }} sign {{ name }} {{ arch }}
+    # one for a kernel has it as its tag, & a machine asks for its own kernel's
+    file=$(basename "$image" .raw)
+    [[ -z $kernel ]] || tag=${file#{{ name }}-}
+    [[ -n $kernel ]] || tag+=-{{ arch }}
+    for f in "${REGISTRY_AUTH_FILE:-}" "${XDG_RUNTIME_DIR:-/run/user/$UID}/containers/auth.json" "/run/containers/$UID/auth.json"; do
+        [[ ! -s $f ]] || { login=(-v "$f:/auth.json:ro" -e REGISTRY_AUTH_FILE=/auth.json); break; }
+    done
+    # It has the network, so it gets the registry's keys alone
+    {{ run }} --network=host "${login[@]}" -v "$PWD/keys/registry.key:/registry.key:ro" -v "$PWD/keys/registry.pub:/registry.pub:ro" -v "$image:/image.raw:ro" \
+        -e NAME={{ name }} -e VERSION="$version" -e FILE="$file${version:+_$version}_{{ arch }}.$kind.raw" -e REPO="$registry/{{ name }}" -e TAG="$tag" {{ tools }} << 'EOF'
+    tls=true
+    [[ $REPO != localhost[:/]* ]] || tls=false
+    # skopeo looks for signatures beside the image, & takes only those of this key
+    mkdir /tmp/r && printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$REPO" > /tmp/r/r.yaml
+    jq -n --arg repo "$REPO" '{default: [{type: "reject"}], transports: {docker: {($repo): [
+        {type: "sigstoreSigned", keyPath: "/registry.pub", signedIdentity: {type: "matchRepository"}}]}}}' > /tmp/policy
+    to_tag() { skopeo --policy /tmp/policy --registries.d /tmp/r copy -q --src-tls-verify=$tls --dest-tls-verify=$tls "docker://$REPO$1" "docker://$REPO:$TAG"; }
+
+    # There already, & well signed: copying it onto itself checks the signature
+    blob=$(sha256sum < /image.raw | cut -d' ' -f1)
+    now=$(skopeo inspect --tls-verify=$tls --raw "docker://$REPO:$TAG" 2> /dev/null | jq -r '.layers[0].digest' || true)
+    if [[ $now == "sha256:$blob" ]] && to_tag ":$TAG" 2> /dev/null; then
+        echo "$REPO:$TAG is this image already"
+        exit
+    fi
+
+    # The artifact, as the OCI image specification has it: a manifest, an empty config & one file, of the type registered
+    # for disk images. skopeo reads it from a folder
+    a=/tmp/artifact type=application/vnd.efi.img
+    mkdir $a && echo 'Directory Transport Version: 1.1' > $a/version
+    ln -s /image.raw "$a/$blob"
+    empty=44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a # of {}, as the specification has it
+    printf '{}' > $a/$empty
+    jq -cn --arg type $type --arg blob "sha256:$blob" --arg empty "sha256:$empty" --argjson size "$(stat -c %s /image.raw)" '{
+        schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", artifactType: $type,
+        config: {mediaType: "application/vnd.oci.empty.v1+json", digest: $empty, size: 2, data: "e30="},
+        layers: [{mediaType: $type, digest: $blob, size: $size, annotations: {"org.opencontainers.image.title": env.FILE}}],
+        annotations: ({"org.opencontainers.image.title": env.NAME} + if env.VERSION == "" then {} else {"org.opencontainers.image.version": env.VERSION} end)
+    }' > $a/manifest.json
+
+    # First as "staged", signed as it is pushed. Then on to the tag by its digest, as "staged" may be another's by now, &
+    # only if the signature is good. So the tag is never unsigned
+    skopeo --insecure-policy --registries.d /tmp/r copy -q --dest-tls-verify=$tls --sign-by-sigstore-private-key /registry.key \
+        --sign-passphrase-file /dev/null "dir:$a" "docker://$REPO:staged"
+    to_tag "@sha256:$(sha256sum < $a/manifest.json | cut -d' ' -f1)"
+    echo "published $REPO:$TAG"
+    EOF
+
+# Do one command, or several, for every extension, & say at the end which failed: `just ext each build test`
+[script]
+each +commands:
+    failed=()
+    for d in extensions/*/mkosi.conf; do
+        n=$(basename "${d%/*}")
+        for c in {{ commands }}; do
+            echo "== $c $n"
+            # it gets no further, but the others do
+            {{ again }} "$c" "$n" < /dev/null || { failed+=("$c $n"); [[ $c == publish ]] || rm -rf "output/$n-{{ native }}"; break; }
+        done
+    done
+    (( ! ${#failed[@]} )) || { printf 'failed: %s\n' "${failed[@]}" >&2; exit 1; }
+
+# ---- Now & then ----
+
+# Show what an image holds
+[script]
+show name arch=native: (_check name arch) _tools
+    image=$({{ again }} _image {{ name }} {{ arch }})
+    {{ run }} --network=none -v "$image:/image.raw:ro" {{ tools }} << 'EOF'
+    start=$(sfdisk -qlo Start /image.raw | sed -n 2p)
+    fsck.erofs --offset=$((start * 512)) --extract=/tmp/tree --no-preserve-owner /image.raw > /dev/null
+    echo "signed: $(sfdisk -qlo Name /image.raw | grep -q verity-sig && echo yes || echo no)"
+    cd /tmp/tree
+    cat {usr/lib,etc}/extension-release.d/* 2> /dev/null || true
+    find . -mindepth 1 \( -type d -printf '%M %12s /%P/\n' -o -type l -printf '%M %12s /%P -> %l\n' -o -printf '%M %12s /%P\n' \) | sort -k3
+    EOF
+
+# mkosi's manual, with every setting of a mkosi.conf: `just ext manual | less`
+manual: _tools
+    @{{ run }} --network=none {{ image }} sh -c 'cat {{ manual }}'
+
+# Make the keys for `sign` & `publish`, in keys/. Once: whatever trusts them must be told of new ones
+[script]
+keygen: _tools
+    mkdir -p keys
+    {{ run }} --network=none -v "$PWD/keys:/keys" -w /keys {{ tools }} << 'EOF'
+    # the public ones too: a clone of the repository has those alone
+    [[ -z $(ls) ]] || { echo "keys/ has these already: $(echo *). New ones would lock out every machine that trusts them. If the .key files are missing, copy them here"; exit 1; }
+    echo '*.key' > .gitignore # first, so that git never sees them
+    openssl req -new -x509 -newkey rsa:4096 -nodes -days 3650 -subj "/CN=extension signing" -keyout extension.key -out extension.crt 2> /tmp/log || { cat /tmp/log; exit 1; }
+    skopeo generate-sigstore-key --output-prefix registry --passphrase-file /dev/null > /dev/null
+    mv registry.private registry.key
+    echo 'made keys/. Two are secret & two are to share:'
+    echo '  extension.key  SECRET  signs the images               extension.crt  goes on each machine, in /etc/verity.d/'
+    echo '  registry.key   SECRET  signs them in the registry     registry.pub   goes in each machine'"'"'s stowah config'
+    echo 'Commit extension.crt, registry.pub & .gitignore. Keep a copy of both .key files somewhere safe, & never in git.'
+    EOF
+
+# Sign an image, for machines that only take signed ones. `publish` does it by itself
+[script]
+sign name arch=native: (_check name arch) _tools
+    [[ -e keys/extension.key ]] || { echo "there is no keys/extension.key: just ext keygen" >&2; exit 1; }
+    image=$({{ again }} _image {{ name }} {{ arch }})
+    {{ run }} --network=none -v "$PWD/keys/extension.key:/extension.key:ro" -v "$(realpath keys/extension.crt):/extension.crt:ro" -v "$image:/image.raw" {{ tools }} << 'EOF'
+    # partition 1 has the files, 2 their hashes, & 3 the signature, once it is signed
+    sfdisk --json /image.raw > /tmp/table
+    part() { read -r start size < <(sfdisk -qlo Start,Sectors /image.raw | sed -n "$(($1 + 1))p") && dd if=/image.raw bs=1M iflag=skip_bytes,count_bytes status=none skip=$((start * 512)) count=$((size * 512)); }
+    # the IDs of the first two are the two halves of the hash that covers all the files
+    hash=$(jq -r '[.partitiontable.partitions[:2][].uuid] | join("") | ascii_downcase | gsub("-"; "")' /tmp/table)
+    part 1 > /tmp/files
+    part 2 > /tmp/hashes
+    veritysetup verify /tmp/files /tmp/hashes "$hash" || { echo "its files aren't the ones it was made with: it is damaged. Build it again" >&2; exit 1; }
+    if [[ $(jq '.partitiontable.partitions | length' /tmp/table) == 3 ]]; then
+        part 3 | tr -d '\0' > /tmp/there
+        jq -r .signature /tmp/there | base64 -d > /tmp/sig
+        good() { openssl smime -verify -binary -inform der -in /tmp/sig -content <(printf %s "$hash") -certfile /extension.crt -nointern -noverify; }
+        good > /dev/null 2>&1 || { echo "it is signed already, but not with this key: build it again" >&2; exit 1; }
+        echo "it is signed already"
+        exit
+    fi
+    # The signature becomes the third partition
+    printf %s "$hash" | openssl smime -sign -inkey /extension.key -signer /extension.crt -noattr -binary -outform der -out /tmp/sig
+    systemd-repart --definitions=/usr/lib/systemd/repart/definitions/sysext.repart.d --copy-source=/var/empty --architecture={{ arch }} --offline=yes --dry-run=no \
+        --seed="$(jq -r .partitiontable.id /tmp/table)" --join-signature="$hash:/tmp/sig" --certificate=/extension.crt /image.raw > /tmp/log 2>&1 || { cat /tmp/log; exit 1; }
+    echo "signed"
+    EOF
+
+# ---- What the others use ----
+
+# The settings of NAME as shell variables, as mkosi reads them. What mkosi only warns of, or says nothing of, is an error: a
+# misspelt setting, or a file where it doesn't look
+[script]
+_config name: _tools
+    for f in extensions/mkosi.conf extensions/{{ name }}/mkosi.conf; do
+        [[ -e $f ]] || { echo "there is no $f" >&2; exit 1; }
+    done
+    {{ run }} --network=none -v "$PWD/extensions:/extensions:ro" -v {{ quote(shared) }}:/shared:ro -e EXT_BASE -e EXT_REGISTRY -e EXT_TAG -e EXT_VERSION {{ tools }} << 'EOF'
+    cd /extensions/{{ name }}
+    # the environment wins, for CI & to try something
+    args=()
+    for v in BASE REGISTRY TAG; do e=EXT_$v; [[ -z ${!e:-} ]] || args+=(--environment="$v=${!e}"); done
+    [[ -z ${EXT_VERSION:-} ]] || args+=(--image-version="$EXT_VERSION")
+    {
+        { mkosi --include=/shared --include=/extensions "${args[@]}" --json summary > /tmp/json; } 2>&1 || true
+        for f in *; do
+            case $f in
+                test | patches | Containerfile | *.md) ;;
+                mkosi.*) grep -qwF -- "$f" {{ manual }} || echo "$f: mkosi has no file of that name" ;;
+                *) echo "$f: nothing looks here. Files for the machine go in mkosi.extra: mkosi.extra/usr, or mkosi.extra/etc for a confext" ;;
+            esac
+        done
+        # mkosi skips a section that it doesn't know
+        grep -HnE '^\s*\[' ../*.conf mkosi.conf | grep -vE ':\[(Match|Include|Distribution|Output|Content|Validation|Build)\]\s*$' | sed 's/$/ is no section of mkosi/' || true
+        # In Environment= are our own settings, & what an extension's scripts use
+        for v in $(jq -r '.Images[-1].Environment | keys[]' /tmp/json); do
+            [[ $v =~ ^(BASE|REGISTRY|TAG|SETUID|KERNEL|(SYSTEMD|SYSEXT|CONFEXT)_.*)$ ]] || grep -rqw --exclude='*.conf' -- "$v" .. || echo "nothing uses $v, in Environment="
+        done
+        jq -r '.Images[-1].Environment | if (.BASE // "") == "" then "there is no BASE= in Environment=, the image of the OS that it is for" else empty end,
+            if (.KERNEL // "yes") != "yes" then "KERNEL= can only be yes. If it isn\u0027t for one kernel, leave it out" else empty end' /tmp/json
+    } > /tmp/mistakes
+    [[ ! -s /tmp/mistakes ]] || { echo "mistakes in extensions/{{ name }}, or in what it shares with others:" >&2; cat /tmp/mistakes >&2; exit 1; }
+    jq -r '.Images[-1] | {
+        kind: .Format, scripts: (.BuildScripts | join(" ")), version: (.ImageVersion // ""), packages: (.Packages | join(" ")),
+        base: .Environment.BASE, registry: (.Environment.REGISTRY // ""), tag: (.Environment.TAG // "latest"), kernel: (.Environment.KERNEL // ""),
+        trees: ([.ExtraTrees[] | "\(.Source):\(.Target // "" | rtrimstr("/"))"] | join(" "))
+    } | to_entries[] | "\(.key)=\(.value | @sh)"' /tmp/json
+    EOF
+
+# Names go into commands & file names, so they are plain
+_check name arch:
+    @[[ {{ quote(name) }} =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "a name is lowercase letters, digits & dashes, not:" {{ quote(name) }} >&2; exit 1; }
+    @[[ {{ quote(arch) }} =~ ^(x86-64|arm64)$ ]] || { echo "ARCH is x86-64 or arm64, not:" {{ quote(arch) }} >&2; exit 1; }
+
+# The path of an image
+_image name arch:
+    @realpath -e output/{{ name }}-{{ arch }}/*.raw 2> /dev/null || { echo "it isn't built yet: just ext build {{ name }} {{ arch }}" >&2; exit 1; }
+
+# The image with mkosi: made once for each version of Containerfile, then kept by podman
+[script]
+_tools:
+    podman image exists {{ image }} || {
+        echo "making the image with mkosi: some minutes, the first time only" >&2
+        log=$(podman build -q -t {{ image }} {{ quote(shared) }} 2>&1) || { echo "$log" >&2; exit 1; }
+    }

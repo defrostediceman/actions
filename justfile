@@ -12,7 +12,7 @@ import 'just/shared.just'
 default:
     @just --list
 
-ci: shellcheck actionlint action-just pins
+ci: shellcheck shellcheck-mkosi actionlint action-just pins
 
 # The actions' shell steps, as GitHub runs them
 shellcheck:
@@ -34,6 +34,26 @@ shellcheck:
     done
     cd "$d/steps"
     podman run --rm -v "$d/steps:/src:ro,z" -w /src {{ shellcheck }} --shell=bash -- *
+
+# mkosi's scripts, & the shell of mkosi/justfile: as just fills it in, & apart from that what runs in a container. Add new recipes here
+shellcheck-mkosi:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just --justfile mkosi/justfile --fmt --check
+    d=$(mktemp -d)
+    trap 'rm -rf -- "$d"' EXIT
+    cp mkosi/after-build mkosi/checks mkosi/mkosi.postinst "$d"
+    for r in "build x" "test x" "publish x" "each x" "show x" keygen "sign x" "_config x"; do
+        f=$d/${r%% *}
+        # shellcheck disable=SC2086 # a recipe & its argument
+        just --justfile mkosi/justfile --dry-run $r > "$f" 2>&1 || { cat "$f" >&2; exit 1; }
+        awk "/<< 'EOF'/ { f = 1; next } /^EOF\$/ { f = 0 } f" "$f" > "$f-inside"
+        [[ -s "$f-inside" ]] || rm "$f-inside"
+    done
+    # no mistakes here: settings come from eval (2154), a failed cd stops the shell (2164), & just has filled in values, so
+    # some comparisons & loops look constant (2050, 2194, 2043)
+    podman run --rm --network=none -v "$d:/src:ro,z" -w /src {{ shellcheck }} --shell=bash --severity=info \
+        --exclude=SC2154,SC2164,SC2050,SC2194,SC2043 -- $(ls "$d")
 
 # Each action here installs just with setup-just's step, word for word, first, & runs no other just
 action-just:
@@ -729,6 +749,135 @@ test-ext:
         skopeo generate-sigstore-key --output-prefix /tmp/other --passphrase-file /dev/null >/dev/null
         if fetch /tmp/other.pub; then echo "test-ext: fetched with another key" >&2; exit 1; fi'
     echo "test-ext: ok"
+
+# Run in CI: the extensions of mkosi/example, twice for the same bytes, merged & tested, unsigned & signed, published to a
+# registry here & fetched as a machine does. Then what must be refused. It asks for root, to merge them in a container
+test-mkosi:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d) registry=mkosi-test-registry-$$ base=localhost/mkosi-test-base:$$
+    trap 'podman rm -f "$registry" > /dev/null 2>&1 || true; podman rmi -f "$base" > /dev/null 2>&1 || true; rm -rf -- "$dir"' EXIT
+    fail() { echo "test-mkosi: $*" >&2; exit 1; }
+    cp -r mkosi/example/extensions "$dir"
+    ext() { just --justfile mkosi/justfile --working-directory "$dir" "$@"; }
+    refuses() {
+        local why=$1 out; shift
+        if out=$("$@" 2>&1); then fail "accepted: $why"; fi
+        grep -qF -- "$why" <<< "$out" || fail "refused, but not for: $why: $out"
+        echo "ok   refused: $why"
+    }
+    case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; esac
+    bytes() { (cd "$dir/output" && sha256sum ./*/*.raw); }
+
+    ext each build test
+    first=$(bytes)
+    ext each build test
+    [[ $(bytes) == "$first" ]] || fail "the second build is not the same bytes"
+    podman run -d --rm --name "$registry" -p 127.0.0.1::5000 {{ registry_image }} > /dev/null
+    repo=localhost:$(podman port "$registry" 5000 | cut -d: -f2)/test
+    export EXT_REGISTRY=$repo
+    for ((i = 0; i < 30; i++)); do curl -fs "http://${repo%/*}/v2/" > /dev/null && break; sleep 1; done
+    ext keygen
+    ext each publish
+    [[ $(ext each publish | grep -c 'is this image already') == 2 ]] || fail "it published the same image again"
+    ext each test # signed by now
+    mkdir "$dir/r" && printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$dir/r/r.yaml"
+    jq -n --arg repo "$repo" --arg key "$dir/keys/registry.pub" '{default: [{type: "reject"}], transports: {docker: {($repo): [
+        {type: "sigstoreSigned", keyPath: $key, signedIdentity: {type: "matchRepository"}}]}}}' > "$dir/policy"
+    skopeo --policy "$dir/policy" --registries.d "$dir/r" copy -q --src-tls-verify=false "docker://$repo/hello:45-$arch" "dir:$dir/fetched"
+    cmp "$dir/fetched/$(jq -r '.layers[0].digest | ltrimstr("sha256:")' "$dir/fetched/manifest.json")" "$dir/output/hello-$arch/hello.raw"
+    echo "ok   published, & fetched as a machine does"
+    # signed with a key that is no longer the one here
+    mv "$dir/keys" "$dir/old-keys" && ext keygen
+    refuses "it is signed already, but not with this key" ext publish hello
+    rm -r "$dir/keys" && mv "$dir/old-keys" "$dir/keys"
+    # one byte in the middle of its files
+    cp "$dir/output/hello-$arch/hello.raw" "$dir/good.raw"
+    at=$(($(sfdisk -qlo Start "$dir/good.raw" | sed -n 2p) * 512 + 4096))
+    printf '\xa5' | dd of="$dir/output/hello-$arch/hello.raw" bs=1 seek=$at conv=notrunc status=none
+    refuses "it is damaged" ext publish hello
+    cp "$dir/good.raw" "$dir/output/hello-$arch/hello.raw"
+
+    # a new extension, $1, whose mkosi.conf is $2
+    new() { mkdir -p "$dir/extensions/$1/mkosi.extra" && printf '%s\n' "$2" > "$dir/extensions/$1/mkosi.conf"; }
+    new misspelt $'[Content]\nPakages=figlet'
+    refuses "Pakages" ext build misspelt
+    new section $'[Contents]\nPackages=figlet'
+    refuses "[Contents] is no section of mkosi" ext build section
+    new included ""
+    printf '[Contents]\nPackages=figlet\n' > "$dir/extensions/part.conf"
+    refuses "../part.conf:1:[Contents] is no section of mkosi" ext build included
+    rm "$dir/extensions/part.conf"
+    new environment $'[Build]\nEnvironment=KERNAL=yes'
+    refuses "nothing uses KERNAL" ext build environment
+    new kernel-no $'[Build]\nEnvironment=KERNEL=no'
+    refuses "KERNEL= can only be yes" ext build kernel-no
+    new place ""
+    mkdir "$dir/extensions/place/usr"
+    refuses "usr: nothing looks here" ext build place
+    new folder ""
+    mv "$dir/extensions/folder/mkosi.extra" "$dir/extensions/folder/mkosi.exra"
+    refuses "mkosi.exra: mkosi has no file of that name" ext build folder
+    new confext-packages $'[Output]\nFormat=confext\n[Content]\nPackages=figlet'
+    refuses "a confext only has files in /etc" ext build confext-packages
+    new there $'[Content]\nPackages=bash'
+    refuses "the OS has all of these packages already" ext build there
+    new alternatives $'[Content]\nPackages=whois'
+    refuses "these programs are links to /etc/alternatives, which a sysext can't bring" ext build alternatives
+    new empty ""
+    refuses "it holds no files" ext build empty
+    new caps $'[Content]\nPackages=mtr'
+    refuses "an extension can't give file capabilities, which these need: /usr/bin/mtr-packet" ext build caps
+    new modules $'[Content]\nPackages=swtpm-selinux'
+    refuses "an extension can't load SELinux modules" ext build modules
+    new modules-too $'[Content]\nPackages=waydroid-selinux' # keeps its module in another folder
+    refuses "an extension can't load SELinux modules" ext build modules-too
+    # as if a package had replaced one of the OS: its database has lost one
+    new replaced $'[Content]\nPackages=figlet'
+    install -m 0755 /dev/stdin "$dir/extensions/replaced/mkosi.prepare" <<< $'#!/bin/bash\nrpm --root "$BUILDROOT" -e --nodeps --justdb tzdata'
+    refuses "the packages replace these of the OS, which an extension can't: tzdata" ext build replaced
+    new trust ""
+    install -D -m 0644 /dev/null "$dir/extensions/trust/mkosi.extra/usr/lib/verity.d/mine.crt"
+    refuses "these would change what the machine is, or trusts: /usr/lib/verity.d" ext build trust
+    new etc ""
+    install -D -m 0644 /dev/null "$dir/extensions/etc/mkosi.extra/etc/mine.conf"
+    refuses "a sysext only has files in: usr opt. But mkosi.extra has: etc" ext build etc
+    new patched $'[Content]\nPackages=figlet'
+    install -D -m 0644 /dev/stdin "$dir/extensions/patched/patches/old.patch" <<< $'--- a/usr/bin/figlist\n+++ b/usr/bin/figlist\n@@ -1 +1 @@\n-not there\n+new'
+    refuses "old.patch doesn't fit any more" ext build patched
+    # an extension with packages, & a shared file that the OS has too
+    new lost $'[Content]\nPackages=figlet\nExtraTrees=../shared'
+    install -D -m 0644 /dev/null "$dir/extensions/shared/usr/share/licenses/bash/COPYING"
+    refuses "these files of ExtraTrees= or mkosi.build are missing. mkosi leaves out one that the OS has too, so put it in mkosi.extra instead: /usr/share/licenses/bash/COPYING" ext build lost
+    # & what its mkosi.build makes: a file that the OS has too, or a pipe, which mkosi would wait for
+    built() { new "$1" $'[Content]\nPackages=figlet' && printf '#!/bin/bash\ncd "$DESTDIR"\n%s\n' "$2" | install -m 0755 /dev/stdin "$dir/extensions/$1/mkosi.build"; }
+    built lost-too 'install -D -m 0644 /dev/null usr/share/licenses/bash/COPYING'
+    refuses "mkosi leaves out one that the OS has too, so put it in mkosi.extra instead: /usr/share/licenses/bash/COPYING" ext build lost-too
+    built pipe 'mkdir -p usr/share && mkfifo usr/share/pipe'
+    refuses "mkosi.build made these, which are no files, folders or links: ./usr/share/pipe" ext build pipe
+    built left 'install -D -m 0644 /dev/null etc/mine.conf'
+    ext build left > "$dir/log"
+    [[ $(grep -c "note: left out of what mkosi.build made.* /etc/mine.conf" "$dir/log") == 2 ]] || fail "it doesn't say, & again at the end, that /etc/mine.conf is left out: $(< "$dir/log")"
+    if grep -aqF overlay.origin "$dir/output/left-$arch/left.raw"; then fail "the marks of the overlay are in the image"; fi
+    new setuid $'[Build]\nEnvironment=SETUID=/usr/bin/mine'
+    install -D -m 0755 /dev/null "$dir/extensions/setuid/mkosi.extra/usr/bin/mine"
+    refuses "SETUID names /usr/bin/mine, which isn't there, or isn't setuid" ext build setuid
+    rm "$dir/output/hello-$arch/tested"
+    refuses "it hasn't passed its test since it was built" ext publish hello
+
+    # for one kernel, that of an OS image which is only here. Another extension on it doesn't get that kernel's version
+    printf '[Build]\nEnvironment=KERNEL=yes\n' >> "$dir/extensions/hello/mkosi.conf"
+    refuses "must have its kernel's version as SYSEXT_LEVEL" ext build hello
+    printf 'FROM %s\nRUN echo "SYSEXT_LEVEL=$(ls /usr/lib/modules)" >> /usr/lib/os-release\n' "$(sed -n 's/.*BASE=//p' mkosi/example/extensions/mkosi.conf)" | podman build -q -t "$base" - > /dev/null
+    export EXT_BASE=$base
+    ext build hello
+    ext show hello > "$dir/shown"
+    kernel=$(podman run --rm "$base" ls /usr/lib/modules)
+    grep -qx "SYSEXT_LEVEL=$kernel" "$dir/shown" && [[ -e $dir/output/hello-$arch/hello-$kernel.raw ]] || fail "it isn't for the kernel $kernel: $(< "$dir/shown")"
+    cp mkosi/example/extensions/hello/mkosi.conf "$dir/extensions/hello/"
+    ext build hello
+    if ext show hello | grep SYSEXT_LEVEL; then fail "an extension that is for any kernel has a SYSEXT_LEVEL"; fi
+    echo "test-mkosi: ok"
 
 # Run in CI: module-sign signs a module of Fedora's kernel, from the base image, again with only its new signature,
 # which the certificate verifies; it refuses a compressed module & a key not the certificate's; ext-build packs a

@@ -185,6 +185,27 @@ jobs:
         env:
           IMAGE: ${{ steps.sysext.outputs.image }}
 
+  mkosi:
+    name: Mkosi (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+      - uses: ./checkout
+      # it also turns off AppArmor's rule against user namespaces, which mkosi makes in its container
+      - uses: ./setup-podman
+      - uses: ./setup-just
+      - run: just test-mkosi
+      # the action itself, as a caller uses it
+      - run: cp -r mkosi/example/extensions .
+      - uses: ./mkosi
+        with:
+          run: build motd
+
   ext:
     name: Ext (${{ matrix.runner }})
     strategy:

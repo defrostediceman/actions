@@ -1,0 +1,3 @@
+# Fedora's list of mirrors without those that are some days behind, which `just build` has made
+[updates]
+metalink=file:///etc/dnf/updates.metalink
