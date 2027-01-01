@@ -151,3 +151,22 @@ verify-tag:
     git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || fail "$tag is not on main"
     printf 'tag=%s\ncommit=%s\n' "$tag" "$GITHUB_SHA" >> "${GITHUB_OUTPUT:-/dev/null}"
     echo "verify-tag: $tag is annotated, names $GITHUB_SHA & is on main"
+
+# Only check and build run recipes from the caller's workspace.
+[group('release')]
+release-step:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shared=({{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --working-directory "$PWD")
+    case "$STEP" in
+        check)
+            mapfile -t recipes < <(tr -s '[:space:]' '\n' <<<"$CHECK" | sed '/^$/d')
+            (( ${#recipes[@]} )) || { echo "release: check names no recipe" >&2; exit 1; }
+            exec {{ quote(just_executable()) }} "${recipes[@]}" ;;
+        build)
+            mkdir "$RUNNER_TEMP/release"
+            exec {{ quote(just_executable()) }} "$ASSETS" "$TAG" "$RUNNER_TEMP/release" ;;
+        start|promote) exec "${shared[@]}" "release-$STEP" ;;
+        hash|recheck|sums|sums-sign|sign|files|draft|dry-run) exec "${shared[@]}" "release-$STEP" "$DIR" ;;
+        *) echo "release-step: no step $STEP" >&2; exit 1 ;;
+    esac
