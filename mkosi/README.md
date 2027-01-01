@@ -10,7 +10,7 @@ You need `podman`, 5 or later, & `just`, 1.59 or later, on an x86-64 or arm64 co
 |---|---|
 | [justfile](justfile) | the commands |
 | [mkosi.conf](mkosi.conf) | the settings that all extensions share |
-| [after-build](after-build), [mkosi.postinst](mkosi.postinst), [checks](checks) | three scripts that mkosi runs, in this order: on what a `mkosi.build` made, on the packages, & on all of it. They refuse what an extension mustn't do |
+| [hooks.just](hooks.just) | three scripts that mkosi runs, in this order: on what a `mkosi.build` made, on the packages, & on all of it. They refuse what an extension mustn't do |
 | [mkosi.sandbox](mkosi.sandbox) | settings for dnf |
 | [Containerfile](Containerfile) | the image that mkosi runs in |
 | [action.yaml](action.yaml) | the commands as a GitHub action |
@@ -176,7 +176,7 @@ extension's own. The package manager adds the packages to a copy of BASE, & mkos
 them with systemd-repart: a partition with the files (erofs), & one with their hashes (dm-verity). `sign` adds a third, with the
 signature. It is apart from `build`, so that no key is near while packages are installed.
 
-mkosi leaves some things that an extension needs otherwise, & [checks](checks) puts them right. Each has a comment there.
+mkosi leaves some things that an extension needs otherwise, & the [final checks](hooks.just) puts them right. Each has a comment there.
 
 ## Change this folder
 

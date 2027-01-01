@@ -15,6 +15,8 @@ tools := image + " bash -euo pipefail -s"
 manual := "/usr/lib/python3*/site-packages/mkosi/resources/man/mkosi.1.md"
 again := quote(just_executable()) + " -f " + quote(source_file()) + " -d ."
 
+import 'hooks.just'
+
 _default:
     @{{ again }} --list --unsorted
 
@@ -35,7 +37,10 @@ build name arch=native: (_check name arch) _tools
         podman build -q --platform linux/{{ replace(arch, "x86-64", "amd64") }} --build-arg BASE="$base" --build-arg VERSION="$version" --ignorefile <(printf '%s\n' keys output .git) \
             --output "type=tar,dest=$out/tree.tar" -f extensions/{{ name }}/Containerfile . > /dev/null
     fi
-    {{ run }} -v /var/tmp --mount "type=image,src=$base,dst=/base" -v "$PWD/extensions:/extensions:ro" -v {{ quote(shared) }}:/shared:ro -v "$PWD/$out:/out" \
+    hooks=$(mktemp -d)
+    trap 'rm -rf -- "$hooks"' EXIT
+    {{ again }} _hooks "$hooks"
+    {{ run }} -v "$hooks:/hooks:ro" -v /var/tmp --mount "type=image,src=$base,dst=/base" -v "$PWD/extensions:/extensions:ro" -v {{ quote(shared) }}:/shared:ro -v "$PWD/$out:/out" \
         -e base="$base" -e kind="$kind" -e version="$version" -e packages="$packages" -e kernel="$kernel" -e trees="$trees" -e scripts="$scripts" -e DEBUG {{ tools }} << 'EOF'
     fail() { rm -f /out/*; echo "build {{ name }}: $*" >&2; exit 1; }
     umask 022
@@ -43,6 +48,7 @@ build name arch=native: (_check name arch) _tools
     mkdir /var/tmp/{extensions,shared,out}
     tar -C /extensions --owner=0 --group=0 --mode=u=rwX,go=rX -c . | tar -C /var/tmp/extensions -x
     cp -r /shared/. /var/tmp/shared
+    cp /hooks/mkosi.postinst /var/tmp/shared/
     cd /var/tmp/extensions/{{ name }}
     if [[ -e /out/tree.tar ]]; then
         # what the Containerfile makes joins the files here, which win
@@ -80,7 +86,7 @@ build name arch=native: (_check name arch) _tools
     # IDs come from the name, to be the same from one build to the next. Our scripts come after the extension's own
     mkosi --include=/var/tmp/shared --include=/var/tmp/extensions --architecture={{ arch }} --output="$name" --output-directory=/var/tmp/out \
         ${version:+--image-id="$name" --image-version="$version"} --seed="$(uuidgen --sha1 --namespace @dns --name "$name-{{ arch }}")" \
-        --build-sources=. ${scripts:+--build-script=/shared/after-build} --finalize-script=/shared/checks ${DEBUG:+--debug} "${args[@]}" build 2>&1 | tee /var/tmp/log
+        --build-sources=. ${scripts:+--build-script=/hooks/after-build} --finalize-script=/hooks/checks ${DEBUG:+--debug} "${args[@]}" build 2>&1 | tee /var/tmp/log
     mv "/var/tmp/out/$name.raw" /out/
     ! grep '^note: ' /var/tmp/log > /dev/null || { echo && grep '^note: ' /var/tmp/log; } # again, where they are seen
     EOF

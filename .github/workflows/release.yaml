@@ -81,13 +81,11 @@ jobs:
           to: ${{ github.sha }}
       - uses: defrostediceman/actions/setup-podman@main
       - uses: defrostediceman/actions/setup-just@main
-      - env:
+      - uses: defrostediceman/actions/release-step@main
+        with:
+          step: check
+        env:
           CHECK: ${{ inputs.check }}
-        # on one line or several; with none, just would run the default recipe & pass
-        run: |
-          mapfile -t recipes < <(tr -s '[:space:]' '\n' <<<"$CHECK" | sed '/^$/d')
-          (( ${#recipes[@]} )) || { echo "release: check names no recipe" >&2; exit 1; }
-          just "${recipes[@]}"
 
   build:
     name: Build
@@ -104,10 +102,12 @@ jobs:
           fetch-depth: 0
       - uses: defrostediceman/actions/setup-podman@main
       - uses: defrostediceman/actions/setup-just@main
-      - env:
+      - uses: defrostediceman/actions/release-step@main
+        with:
+          step: build
+        env:
           ASSETS: ${{ inputs.assets }}
           TAG: ${{ needs.verify.outputs.tag }}
-        run: mkdir "$RUNNER_TEMP/release" && just "$ASSETS" "$TAG" "$RUNNER_TEMP/release"
       - id: hash
         uses: defrostediceman/actions/release-step@main
         with:

@@ -12,7 +12,19 @@ import 'just/shared.just'
 default:
     @just --list
 
-ci: shellcheck shellcheck-mkosi actionlint action-just pins
+ci: shellcheck shellcheck-mkosi actionlint action-just check-recipes pins
+
+# Keep automation in recipes. The example extension ships a program of its own.
+check-recipes:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if git grep -nI '^#!' -- . ':!mkosi/example/extensions/*/mkosi.extra/**' | grep '^[^:]*:1:'; then
+        echo "check-recipes: move standalone scripts into Just recipes" >&2
+        exit 1
+    fi
+    podman run --rm --network=none -v "$PWD:/src:ro,z" -w /src {{ yq }} -o=json -I=0 '.' .github/workflows/*.yaml |
+        jq -se 'all(.[].jobs[].steps[]?.run // empty; test("^just [^\\n]+\\n?$"))' >/dev/null ||
+        { echo "check-recipes: workflow run steps must call a Just recipe" >&2; exit 1; }
 
 # The actions' shell steps, as GitHub runs them
 shellcheck:
@@ -40,9 +52,10 @@ shellcheck-mkosi:
     #!/usr/bin/env bash
     set -euo pipefail
     just --justfile mkosi/justfile --fmt --check
+    just --justfile mkosi/hooks.just --fmt --check
     d=$(mktemp -d)
     trap 'rm -rf -- "$d"' EXIT
-    cp mkosi/after-build mkosi/checks mkosi/mkosi.postinst "$d"
+    just --justfile mkosi/justfile _hooks "$d"
     for r in "build x" "test x" "publish x" "each x" "show x" keygen "sign x" "_config x"; do
         f=$d/${r%% *}
         # shellcheck disable=SC2086 # a recipe & its argument
@@ -137,6 +150,28 @@ pins mode="check":
     echo "pins: just $v, act $a"
 
 repin: (pins "write")
+
+test-checkout-shallow:
+    test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+    test "$(git rev-parse --is-shallow-repository)" = true
+
+test-just-path:
+    test "$(command -v just)" = "$RUNNER_TEMP/just/just"
+
+test-podman-after:
+    sha256sum -c "$RUNNER_TEMP/containers.sums"
+    test "$(stat -c %a /usr/local/bin)" = "$(cat "$RUNNER_TEMP/bin.mode")"
+
+test-mkosi-prepare:
+    cp -r mkosi/example/extensions .
+
+[positional-arguments]
+test-extension-tree tree name:
+    @install -D -m 0755 /dev/stdin "$1/usr/bin/$2-hello" <<< $'#!/bin/sh\n'"echo $2-ok"
+
+[positional-arguments]
+test-extension-conf tree:
+    @install -D -m 0644 /dev/stdin "$1/etc/ext-test/hello.conf" <<< hello
 
 # Run in CI after ./checkout: the token is on disk only when kept, and then works.
 test-checkout persist:
@@ -361,7 +396,7 @@ test-sysext:
     inspect() { podman run --rm --security-opt label=disable -v "$dir/out:/out:ro" "$image" bash -euo pipefail -c "$1"; }
 
     # from a tree, the same bytes twice, for any architecture or one
-    install -D -m 0755 /dev/stdin "$dir/tree/usr/bin/sysext-test-hello" <<< $'#!/bin/sh\necho sysext-test-ok'
+    just test-extension-tree "$dir/tree" sysext-test
     ln "$dir/tree/usr/bin/sysext-test-hello" "$dir/tree/usr/bin/sysext-test-zz-hard"
     ln -s sysext-test-hello "$dir/tree/usr/bin/sysext-test-soft"
     # binary data, which must not be read as entries of the image
@@ -538,7 +573,7 @@ test-ext:
     image=$(just --justfile just/shared.just _tools-image ext)
 
     # from a tree, the same bytes twice
-    install -D -m 0755 /dev/stdin "$dir/sx/usr/bin/ext-test-hello" <<< $'#!/bin/sh\necho ext-test-ok'
+    just test-extension-tree "$dir/sx" ext-test
     ln -s ext-test-hello "$dir/sx/usr/bin/ext-test-soft"
     head -c 2000000 /dev/urandom > "$dir/sx/usr/bin/ext-test-data"
     # names with spaces, as themes have, leading & trailing too
@@ -551,7 +586,7 @@ test-ext:
 
     # a confext, with a unit restarted after each merge
     u=$dir/cx/etc/systemd/system
-    install -D -m 0644 /dev/stdin "$dir/cx/etc/ext-test/hello.conf" <<< "hello"
+    just test-extension-conf "$dir/cx"
     install -D -m 0644 /dev/stdin "$u/ext-test.service" <<< $'[Unit]\nDefaultDependencies=no\nAfter=local-fs.target\n[Service]\nExecStart=/usr/bin/true'
     build EXT_KIND=confext EXT_NAME=ext-conf EXT_TREE="$dir/cx" EXT_RELOAD_MANAGER=1 EXT_RESTART_UNITS=ext-test.service
 
@@ -1495,12 +1530,15 @@ test-release-workflow:
         || { echo "test-release-workflow: not so: drafts & promotions of a tag take turns" >&2; exit 1; }
     holds "promote.yaml takes its sums & no more than it needs" "$promote" '.permissions == {} and .jobs.promote.permissions == {contents: "write"} and (.jobs.promote.steps | length) == 1 and .jobs.promote.steps[0].with == {step: "promote", sums: "${{{{ inputs.sums }}"}'
     holds "the step gives the token to those that need it" "$step" '.runs.steps[2].env.GH_TOKEN | contains("start") and contains("draft") and contains("promote") and (contains("sign") | not)'
-    # the check job's own script, with stand-ins for just
+    holds "check runs the caller's recipes" "$release" "$steps"'.jobs.check.steps[-1] | step("check")'
+    holds "build runs the assets recipe" "$release" "$steps"'.jobs.build.steps[3] | step("build")'
     t=$(mktemp -d)
     trap 'rm -rf -- "$t"' EXIT
-    printf '#!/bin/sh\necho "$*"\n' > "$t/just"; chmod +x "$t/just"
-    script=$(jq -r '.jobs.check.steps[-1].run' <<<"$release")
-    check() { PATH="$t:$PATH" CHECK=$1 bash -eo pipefail -c "$script"; }
+    printf 'ci:\n    @printf "ci "\ne2e:\n    @echo e2e\nassets tag dir:\n    @echo "{{{{ tag }}" > "{{{{ dir }}/version"\n' > "$t/justfile"
+    dispatch() { STEP=$1 just --justfile just/shared.just --working-directory "$t" release-step; }
+    RUNNER_TEMP="$t" ASSETS=assets TAG=v1.0.0 dispatch build
+    [[ $(<"$t/release/version") == v1.0.0 ]]
+    check() { CHECK=$1 dispatch check; }
     for names in "ci e2e" $'ci\ne2e\n' $'\n ci\te2e '; do [[ "$(check "$names")" == "ci e2e" ]] || { echo "test-release-workflow: check ran $(check "$names")" >&2; exit 1; }; done
     for none in "" $' \n'; do if check "$none" >/dev/null 2>&1; then echo "test-release-workflow: no check passed" >&2; exit 1; fi; done
     echo "test-release-workflow: ok"
