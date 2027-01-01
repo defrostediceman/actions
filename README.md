@@ -226,7 +226,8 @@ An image that a machine starts from, built with a Containerfile, needs two more 
   writes, such as the package database, hold the time of the build, & are new each time.
 - **`seal`** makes the UKI, one file with the kernel, the initramfs & the kernel's command line, & puts it in
   `/boot/EFI/Linux`. The command line holds a digest of all other files, so that UKI starts that image only. By default it is
-  strict: a file that has no fs-verity, the kernel's check of a file each time it is read, isn't used. A disk whose
+  strict: a file that has no fs-verity, the kernel's check of a file each time it is read, isn't used. Only bootc 1.17.5 or
+  later enforces that fully: an older one can be made to skip the check. A disk whose
   filesystem has no fs-verity needs `allow-missing-verity`. [seal/Containerfile](seal/Containerfile) has the steps.
 
 In a workflow, after the build:
