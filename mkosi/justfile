@@ -112,6 +112,13 @@ test name arch=native: (_check name arch)
     [[ -z $over ]] || fail "it has a folder where the OS has a link, or the reverse, & would hide what is there: $over"
     # Each path, the root too, must have the SELinux label the OS's policy gives it
     labels=$(setfiles -F -m -n -v -r "$in" /etc/selinux/targeted/contexts/files/file_contexts "$in" 2>&1) || fail "its labels can't be read: $labels"
+    # The kernel shows a label that this computer's own policy doesn't know as unlabeled_t. That it is in the image must do then
+    if [[ $labels == *:unlabeled_t:* ]] && known=$(mktemp -d) && mount -t selinuxfs none "$known" 2> /dev/null; then
+        labels=$(while read -r line; do
+            [[ $line == *:unlabeled_t:*" to "* ]] && ! printf %s "${line##* to }" 2> /dev/null > "$known/context" && grep -qaF "${line##* to }" /image.raw || echo "$line"
+        done <<< "$labels")
+        umount "$known"
+    fi
     [[ -z $labels ]] || fail "wrong SELinux labels: $(head -5 <<< "$labels")"
     # The kernel checks each part as it is read, so read all of it
     (cd "$in" && find . -type f -printf '/%P\n') > /files
