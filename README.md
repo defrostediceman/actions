@@ -224,6 +224,8 @@ An image that a machine starts from, built with a Containerfile, needs two more 
   package changed. It changes only times: it compares the modes, owners, sizes, link targets, capabilities & the config
   before & after. Begin each `RUN` that installs packages with `export SOURCE_DATE_EPOCH=0`, or files that the installation
   writes, such as the package database, hold the time of the build, & are new each time.
+  An image built on `quay.io/fedora/fedora-bootc` has each file twice, the second in `/sysroot/ostree`, which a sealed image
+  doesn't need: `RUN rm -rf /sysroot/ostree`, or `chunk` nearly doubles its size.
 - **`seal`** makes the UKI, one file with the kernel, the initramfs & the kernel's command line, & puts it in
   `/boot/EFI/Linux`. The command line holds a digest of all other files, so that UKI starts that image only. By default it is
   strict: a file that has no fs-verity, the kernel's check of a file each time it is read, isn't used. Only bootc 1.17.5 or
@@ -272,6 +274,9 @@ before `seal`, & checks after it.
 For your own version of an image that is published & sealed already, you need neither of the two, nor a clone. Its layers are
 already split, & yours go on top. Copy [seal/example/Containerfile](seal/example/Containerfile), put your packages & files where
 `htop` is, & run `podman build -t localhost/my-server .` beside it. It takes the old UKI out & makes the new one.
+
+Push it to a registry. A machine that runs the published image then takes yours with `bootc switch REGISTRY/my-server`, as root,
+& a restart. Without a signature that the machine trusts, it starts only with Secure Boot off.
 
 ## Running CI locally with act
 
