@@ -1,3 +1,16 @@
+# Deletes the large tools that GitHub puts on its runners & no build here uses: 14 GB or more. Under act, nothing
+[group('runner')]
+free-space:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "${ACT:-}" != true ]] || exit 0
+    # only on a runner thrown away after one job
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo "free-space is for GitHub-hosted runners only" >&2; exit 1; }
+    df -h /
+    # the folder of the tool cache stays, as actions such as setup-python download into it
+    sudo rm -rf /opt/hostedtoolcache/* /opt/ghc /usr/local/.ghcup /usr/local/lib/android /usr/share/dotnet /usr/share/swift
+    df -h /
+
 # Readies rootless podman, which the runner must have: user namespaces & bwrap allowed, cgroupfs & a file event log; under act, nothing
 [group('runner')]
 setup-podman:

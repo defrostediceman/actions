@@ -78,6 +78,27 @@ jobs:
       - if: ${{ !env.ACT }}
         run: sha256sum -c "$RUNNER_TEMP/containers.sums" && test "$(stat -c %a /usr/local/bin)" = "$(cat "$RUNNER_TEMP/bin.mode")"
 
+  free-space:
+    name: Free space (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+      - uses: ./checkout
+      - uses: ./setup-just
+      - if: ${{ !env.ACT }}
+        run: just test-free-space-before
+      - uses: ./free-space
+      - if: ${{ !env.ACT }}
+        run: just test-free-space
+      # what a build needs afterwards
+      - uses: ./setup-podman
+      - run: just test-podman
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

@@ -152,6 +152,25 @@ test-checkout persist:
     git rev-parse --verify -q origin/main >/dev/null
     echo "checkout ok (persist={{ persist }})"
 
+# Run in CI before ./free-space: notes how much room there is, & that it leaves a runner of our own alone
+test-free-space-before:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    df --output=avail -B1G / | tail -n 1 > "$RUNNER_TEMP/free.before"
+    if RUNNER_ENVIRONMENT=self-hosted just --justfile just/shared.just free-space; then
+        echo "test-free-space-before: it ran on a runner of our own" >&2; exit 1
+    fi
+    [[ -d /usr/share/dotnet ]]
+
+# Run in CI after ./free-space: there are at least 10 GB more, & the folder that other actions download into is still there
+test-free-space:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    before=$(< "$RUNNER_TEMP/free.before") after=$(df --output=avail -B1G / | tail -n 1)
+    echo "free-space: $before GB free before, $after GB after"
+    (( after >= before + 10 ))
+    [[ -w /opt/hostedtoolcache ]]
+
 # Run in CI before ./setup-podman installs one: uses the runner's podman, & notes what must not change
 test-podman-before:
     #!/usr/bin/env bash
