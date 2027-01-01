@@ -14,11 +14,12 @@ chunk:
     work=$(mktemp -d "${TMPDIR:-/var/tmp}/chunk.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT
     # what has to stay: the config, & the mode, owner, size, link target & capabilities of every file
+    # but not of / itself: chunkah doesn't keep it, & bootc gives / those of /usr
     show() {
         podman image inspect "$1" | jq '.[0] | .Architecture, .Config'
         podman run --rm "${args[@]}" --network=none --mount "type=image,src=$1,dst=/image" --entrypoint bash {{ chunkah }} -euo pipefail -c '
             cd /image
-            find . -type d -printf "%M %U:%G %p\n" -o -printf "%M %U:%G %s %p %l\n" | LC_ALL=C sort
+            find . -mindepth 1 -type d -printf "%M %U:%G %p\n" -o -printf "%M %U:%G %s %p %l\n" | LC_ALL=C sort
             getcap -r . | LC_ALL=C sort'
     }
     show "$built" > "$work/before"
@@ -108,4 +109,4 @@ seal-check:
             [[ $(ukify inspect "${uki[0]}" --json=short | jq -r ".\".pcrpkey\".text") == "$(< /pcr.pem)" ]] || stop "another public key for PCR 11"
             ukify inspect "${uki[0]}" --json=short | jq -e ".\".pcrsig\".text" > /dev/null || stop "PCR 11 is not signed"
         fi
-        echo "seal-check: the digest is right"' - "${ALLOW_MISSING_VERITY:+1}"
+        echo "seal-check: the digest is right"' - "${ALLOW_MISSING_VERITY:-}"

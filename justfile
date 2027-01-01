@@ -951,6 +951,7 @@ test-seal:
     refuses "SECUREBOOT_KEY is not the key of" IMAGE="$image" OUT="$image-changed" "${signed[@]}" SECUREBOOT_CERT="$dir/b.crt" "${run[@]}" seal
     refuses "PCR_KEY is not the key of" IMAGE="$image" OUT="$image-changed" "${signed[@]}" PCR_PUBLIC_KEY="$dir/pcr-b.pub" "${run[@]}" seal
     refuses "SECUREBOOT_KEY & SECUREBOOT_CERT go together" IMAGE="$image" OUT="$image-changed" SECUREBOOT_KEY="$key" "${run[@]}" seal
+    refuses "ALLOW_MISSING_VERITY is 1 or empty" IMAGE="$image" OUT="$image-changed" ALLOW_MISSING_VERITY=false "${run[@]}" seal
     podman build -q -t "$image-changed" - > /dev/null <<< "FROM $image-signed"$'\nRUN echo more >> /usr/share/test/file'
     refuses "the files have the digest" IMAGE="$image-changed" "${run[@]}" seal-check
 

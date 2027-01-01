@@ -21,7 +21,11 @@ kernel=(/target/usr/lib/modules/*/vmlinuz)
 version=$(basename "$(dirname "${kernel[0]}")")
 
 keys=/run/secrets verity=() sign=()
-[ -z "$ALLOW_MISSING_VERITY" ] || verity=(--allow-missing-verity)
+case $ALLOW_MISSING_VERITY in
+    "") ;;
+    1) verity=(--allow-missing-verity) ;;
+    *) stop "ALLOW_MISSING_VERITY is 1 or empty, not $ALLOW_MISSING_VERITY" ;;
+esac
 if [ -e $keys/SECUREBOOT_KEY ]; then
     [ "$(openssl pkey -in $keys/SECUREBOOT_KEY -pubout)" = "$(openssl x509 -in $keys/SECUREBOOT_CERT -noout -pubkey)" ] ||
         stop "SECUREBOOT_KEY is not the key of SECUREBOOT_CERT"

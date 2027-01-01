@@ -34,7 +34,8 @@ runs:
       env:
         IMAGE: ${{ inputs.image }}
         MIN_LAYERS: ${{ inputs.min-layers }}
-        SUDO: ${{ inputs.root == 'true' && 'sudo -E env -u XDG_RUNTIME_DIR' || '' }}
+        # by name, as the sudo of newer Ubuntu & Fedora, sudo-rs, has no -E
+        SUDO: ${{ inputs.root == 'true' && 'sudo --preserve-env=IMAGE,MIN_LAYERS,PODMAN_ARGS,TMPDIR env -u XDG_RUNTIME_DIR' || '' }}
       # SUDO is a list of words
       run: |
         # shellcheck disable=SC2086
