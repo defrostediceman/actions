@@ -899,6 +899,91 @@ test-mkosi:
     if ext show hello | grep SYSEXT_LEVEL; then fail "an extension that is for any kernel has a SYSEXT_LEVEL"; fi
     echo "test-mkosi: ok"
 
+# Run in CI: a published image is split into layers again, & one that gets too few layers is left as it was
+test-chunk:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    image=localhost/actions-test-chunk:$$
+    trap 'podman rmi -f "$image" > /dev/null 2>&1 || true' EXIT
+    fail() { echo "test-chunk: $*" >&2; exit 1; }
+    just _unsealed-image "$image"
+    id() { podman image inspect --format '{{{{.Id}}' "$image"; }
+    chunk() { env IMAGE="$image" "$@" just --justfile just/shared.just --working-directory . chunk; }
+    first=$(id)
+    if out=$(chunk MIN_LAYERS=1000 2>&1); then fail "accepted fewer layers than asked for"; fi
+    grep -q "chunk: only [0-9]* layers" <<< "$out" || fail "refused for something else: $out"
+    [[ $(id) == "$first" ]] || fail "a failed run changed the image"
+    chunk
+    [[ $(id) != "$first" ]] || fail "the image is the same"
+    podman run --rm --network=none "$image" bash -euo pipefail -c '
+        [[ $(getcap /usr/share/test/file) == *cap_net_raw=ep && $(stat -c "%a %U" /usr/share/test/file) == "640 daemon" && $(readlink /usr/share/test/link) == file ]]
+        (( $(date +%s) - $(stat -c %Y /usr) < 600 ))' || fail "the files are not as they were, or /usr is old"
+    [[ $(podman image inspect "$image" | jq -r '.[0].Labels["containers.bootc"]') == 1 ]] || fail "the label is gone"
+    echo "test-chunk: ok"
+
+# Run in CI: an image is sealed, strict or not & signed or not. Then what must be refused, & no key may be in the image. Last, seal/example
+test-seal:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d) image=localhost/actions-test-seal:$$
+    trap 'podman rmi -f "$image" "$image"-{signed,changed,loose,example} > /dev/null 2>&1 || true; rm -rf -- "$dir"' EXIT
+    fail() { echo "test-seal: $*" >&2; exit 1; }
+    refuses() {
+        local why=$1 out; shift
+        if out=$(env "$@" 2>&1); then fail "accepted: $why"; fi
+        grep -qF -- "$why" <<< "$out" || fail "refused, but not for: $why: $out"
+        echo "ok   refused: $why"
+    }
+    just _unsealed-image "$image"
+    for k in a b; do
+        openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/$k.key" -out "$dir/$k.crt" -days 1 -subj "/CN=seal test $k" 2> /dev/null
+        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$dir/pcr-$k.key" 2> /dev/null
+        openssl pkey -in "$dir/pcr-$k.key" -pubout -out "$dir/pcr-$k.pub"
+    done
+    key=$(< "$dir/a.key") pcr=$(< "$dir/pcr-a.key")
+    run=(just --justfile just/shared.just --working-directory .)
+    signed=(SECUREBOOT_KEY="$key" SECUREBOOT_CERT="$dir/a.crt" PCR_KEY="$pcr" PCR_PUBLIC_KEY="$dir/pcr-a.pub")
+
+    env IMAGE="$image" OUT="$image-signed" "${signed[@]}" "${run[@]}" seal 2>&1 | tee "$dir/log"
+    refuses "this image has a UKI already" IMAGE="$image-signed" OUT="$image-changed" "${run[@]}" seal
+    refuses "is not signed for this certificate" IMAGE="$image-signed" SECUREBOOT_CERT="$dir/b.crt" "${run[@]}" seal-check
+    refuses "another public key for PCR 11" IMAGE="$image-signed" PCR_PUBLIC_KEY="$dir/pcr-b.pub" "${run[@]}" seal-check
+    refuses "SECUREBOOT_KEY is not the key of" IMAGE="$image" OUT="$image-changed" "${signed[@]}" SECUREBOOT_CERT="$dir/b.crt" "${run[@]}" seal
+    refuses "PCR_KEY is not the key of" IMAGE="$image" OUT="$image-changed" "${signed[@]}" PCR_PUBLIC_KEY="$dir/pcr-b.pub" "${run[@]}" seal
+    refuses "SECUREBOOT_KEY & SECUREBOOT_CERT go together" IMAGE="$image" OUT="$image-changed" SECUREBOOT_KEY="$key" "${run[@]}" seal
+    podman build -q -t "$image-changed" - > /dev/null <<< "FROM $image-signed"$'\nRUN echo more >> /usr/share/test/file'
+    refuses "the files have the digest" IMAGE="$image-changed" "${run[@]}" seal-check
+
+    # One line of each key, looked for in every layer, the config & history, & in what the build printed. The public key, which has
+    # to be in the UKI, shows that this finds one
+    podman save -q -o "$dir/image.tar" "$image-signed"
+    podman history --no-trunc "$image-signed" > "$dir/history"
+    grep -qaF "$(sed -n 2p "$dir/pcr-a.pub")" "$dir/image.tar" || fail "the search for keys finds nothing"
+    for k in a pcr-a; do
+        if grep -laF "$(sed -n 2p "$dir/$k.key")" "$dir/image.tar" "$dir/history" "$dir/log"; then fail "$k.key is in the file above"; fi
+    done
+    rm "$dir/image.tar"
+    echo "ok   no key in the image or the log"
+
+    env IMAGE="$image" OUT="$image-loose" ALLOW_MISSING_VERITY=1 "${run[@]}" seal
+    refuses "not strict" IMAGE="$image-loose" "${run[@]}" seal-check
+    refuses "is not signed for this certificate" IMAGE="$image-loose" ALLOW_MISSING_VERITY=1 SECUREBOOT_CERT="$dir/a.crt" "${run[@]}" seal-check
+
+    podman build --security-opt label=disable --secret "id=key,src=$dir/a.key" --secret "id=cert,src=$dir/a.crt" -t "$image-example" seal/example
+    env IMAGE="$image-example" ALLOW_MISSING_VERITY=1 SECUREBOOT_CERT="$dir/a.crt" "${run[@]}" seal-check
+    podman run --rm --network=none "$image-example" bash -c 'rpm -q htop && ! rpm -q systemd-ukify'
+    echo "test-seal: ok"
+
+# The image the two tests above & CI start from, as NAME: a published one without its UKI, & with a file that has a capability & an owner
+_unsealed-image name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    podman build -q -t "{{ name }}" - > /dev/null << 'EOF'
+    FROM ghcr.io/defrostediceman/novatron/fedora/server:45
+    RUN rm -rf /boot/EFI && mkdir /usr/share/test && cd /usr/share/test && echo test > file && ln -s file link && \
+        chown daemon file && chmod 640 file && setcap cap_net_raw=ep file
+    EOF
+
 # Run in CI: module-sign signs a module of Fedora's kernel, from the base image, again with only its new signature,
 # which the certificate verifies; it refuses a compressed module & a key not the certificate's; ext-build packs a
 # module signed by Fedora or by module-sign, & refuses one unsigned

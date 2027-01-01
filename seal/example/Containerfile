@@ -1,0 +1,31 @@
+# An image of your own, built on a sealed one & sealed again, in one go:
+#   podman build -t localhost/my-server .
+# It is not signed, so it starts only with Secure Boot off. Signed, with a key whose certificate the machine trusts:
+#   podman build --secret id=key,src=my.key --secret id=cert,src=my.crt -t localhost/my-server .
+# After a change of the key add --no-cache, as podman doesn't see it
+FROM ghcr.io/defrostediceman/novatron/fedora/server:45 AS image
+# the UKI that is there starts only the image as it was
+RUN rm -rf /boot/EFI
+
+# Your part. The last line stays: systemd does its work after an update only if /usr is newer
+RUN dnf -y install htop && dnf clean all && rm -rf /var/cache/* /var/lib/dnf /var/log/*
+RUN touch /usr
+
+# The tools that make a UKI. Nothing of this stage gets into your image
+FROM image AS tools
+RUN dnf -y install --setopt=install_weak_deps=False sbsigntools systemd-boot-unsigned systemd-ukify
+
+# The UKI: kernel, initramfs & a command line with the digest of all files above. --allow-missing-verity is for disks without
+# fs-verity, such as those of machines installed from this image. Without it, a file with no fs-verity isn't read
+FROM tools AS uki
+RUN --network=none --mount=type=bind,from=image,target=/target,ro --mount=type=secret,id=key --mount=type=secret,id=cert <<'RUN'
+set -euo pipefail
+mkdir /out
+sign=()
+[ ! -e /run/secrets/key ] || sign=(--signtool sbsign --secureboot-private-key /run/secrets/key --secureboot-certificate /run/secrets/cert)
+bootc container ukify --rootfs /target --allow-missing-verity -- "${sign[@]}" --output "/out/$(ls /target/usr/lib/modules).efi"
+RUN
+
+# Your image & its UKI
+FROM image
+COPY --from=uki /out /boot/EFI/Linux

@@ -11,6 +11,8 @@ Each workflow uses these to start, then runs `just` recipes.
 | `verify-tag` | In a run started on a tag, fails unless the tag is a release's, annotated, on `main` and names the run's commit. Outputs: `tag`, `commit`. It takes no tag: a workflow that has a tag as an input uses these outputs, not the input. Needs `fetch-depth: 0`; skip it under act |
 | `rpm-sign` | Signs every RPM in `dir` with the shared post-quantum key, `key` (the `RPM_SIGNING_KEY` secret of a tag-only `release` environment), as rpm 6's v6 signatures, then checks each against [the published key](#rpm-signing-key): a key that is not its private half fails. `test: true` signs with a key made for the run, for dry runs & act. Any signature already there is replaced. Test signing is refused on a `v*` tag, unless under act. Runs `setup-podman` first, so only where that runs. Sign before the sums & Sigstore signatures, since it changes the files. The job needs `environment: release`, and a reusable workflow's caller must still pass the secret: one it does not pass is empty |
 | `mkosi` | Builds the systemd extensions in a repository's `extensions/` folder with mkosi, tests, signs & publishes them, as [its README](mkosi/README.md) says. Inputs: `run`, what to do, such as `each build test`, & `root`. Put `setup-podman` before it. New extensions use this one, not the next two |
+| `chunk` | Splits a built [bootc](https://bootc.dev) image into layers by package with [chunkah](https://github.com/coreos/chunkah), in place, so that an update downloads only the packages that changed: [bootc images](#bootc-images). Inputs: `image`, `min-layers` (default 64) & `root`, for an image in root's podman. Put `setup-podman` before the build |
+| `seal` | Adds a UKI to a built bootc image, signed or not, & checks the result: [bootc images](#bootc-images). Inputs: `image`, `out`, the sealed image's name, `allow-missing-verity`, `ukify-args`, `secureboot-key` & `secureboot-cert`, `pcr-key` & `pcr-public-key`, & `root`. Put `setup-podman` before the build |
 | `sysext` | The oldest builder, kept for its callers, whose checks read its squashfs. Builds a [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html) image, `<out>/<name>-<version>[-<arch>].raw`, from `tree` (a directory holding `usr/` and/or `opt/`) or `rpms` (RPM files or directories, unpacked together). It writes the extension-release from `id` (`_any`, the default, for every distribution, or an os-release ID with `version-id` or `level`, a `SYSEXT_LEVEL` of 0-9, a-z, `.`, `_` & `-` that the host's os-release must hold too, such as a kernel's version for its modules) and `arch` (`x86-64`, `arm64` or empty for any), and with `reload-manager: true` has systemd reload its units after the merge (`EXTENSION_RELOAD_MANAGER=1`, systemd 255 or later). A reload starts nothing, so a unit the image wants at boot goes in `restart-units` (`EXTENSION_RESTART_UNITS`, systemd 262 or later): it is started after each merge or refresh and stopped when the image is unmerged. The merge waits for that start, so each must be the image's own, with `DefaultDependencies=no` and ordered (`After=`, its drop-ins in the image included) after only `local-fs.target`, `local-fs-pre.target`, `systemd-remount-fs.service` or units of the image that are the same, or the boot can hang; the builder refuses any other. A drop-in on the host can still order it later. It gives every path the label Fedora's SELinux policy gives it, and is reproducible from `SOURCE_DATE_EPOCH`, the newest RPM's build time or the last commit. It refuses what would not merge or would merge unsafely: anything outside `/usr` and `/opt`, a `/usr/lib/os-release` or extension-release of its own, a setuid or setgid file of an owner other than root, file capabilities, and paths with spaces, quotes or backslashes. It warns that RPM scriptlets, triggers and `%ghost` files are left out. `id: _any` needs systemd 252 or later. Reproducible for one build of its tools image, which follows the pinned Fedora 45 with that day's packages. Output `image`: the image's path. Runs `setup-podman` first, so only where that runs. Sums & signatures are the caller's |
 | `ext` | An older builder, kept for its callers. Builds a [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html) or systemd-confext image (`kind`) as a dm-verity signed disk image, for hosts whose image policy takes signed extensions only, & with `repository` publishes it as a signed OCI artifact that [stowah](https://github.com/defrostediceman/stowah) fetches. It holds `tree` (`usr/` & `opt/` for a sysext, `etc/` for a confext), and for a sysext `packages` & `rpms`, which [mkosi](https://github.com/systemd/mkosi) installs with what they need onto `base` (a bootc image, Fedora only, default `ghcr.io/defrostediceman/fedora-bootc:45`) so that only what they add ships; with packages, `arch` must be the runner's. Its extension-release comes from `id`, `version-id`, `level` (`SYSEXT_LEVEL`/`CONFEXT_LEVEL`, of 0-9, a-z, `.`, `_` & `-`, which the host's os-release must hold too, such as a kernel's version), `arch`, `reload-manager` & `restart-units`, as for `sysext`. Each path has the label the base's SELinux policy gives it (or `file-contexts`'s, an SELinux file_contexts of the hosts that merge it, for a tree whose files need a module of theirs), the root `root_t`; it is an erofs file system, reproducible from `SOURCE_DATE_EPOCH` or the last commit when built from a tree alone (with packages, it is as reproducible as the repositories they come from), named `<name>-<version>[-<arch>].raw` or `file`. It refuses what `sysext` refuses, and a file both the tree & the packages ship, setuid or setgid files from packages (whose owners the base decides) or in the tree unless `setuid: true`, packages that upgrade or remove the base's (mkosi would ship only part of them: build on a base that has them), a `verity.d` directory, whose certificates hosts would trust, or a `sysext.conf` or `confext.conf` (or `.d`), whose policy they would merge by, or `system.conf`, or a unit or drop-in of the services that merge (`systemd-sysext`/`systemd-confext` and their `-initrd`, `-sysroot`, `@` & socket units, prefix drop-ins, `service.d` & `socket.d`, and systemd-sysupdate's `systemd-sysupdate-notify-sysext` socket & service, which run systemd-sysext), and unsigned kernel modules. Files of packages outside a sysext's directories are left out, with a warning. Then `key`, a PEM private key, signs its verity root hash for `cert`, after checking the hash tree against the data; `test: true` signs with keys made for the run, is refused on any tag (under act too), & publishes to a registry on localhost only. With `repository` it is pushed, only if signed for `cert` (root hash, hash tree, certificate & signature checked), signed by skopeo's sigstore signature (`sigstore-key`, `sigstore-passphrase`, attached), and each of `tags` is moved to it by digest through a policy that takes only `sigstore-pub`'s signature; `registry-token` logs in. Outputs: `image`, `roothash`, `cert`, `digest`, `reference`. Runs `setup-podman` first. See [extensions](#extensions) |
 | `module-sign` | Signs every kernel module, `*.ko`, under `dir` with `key` (a PEM private key, such as a MOK's) for `cert` (PEM or DER), with the kernel's own `sign-file` & SHA-256, replacing a signature already there, and checks each: one signature, which the certificate verifies over the rest. A compressed module is refused: sign it first. `test: true` signs with a key made for the run, & is refused on any tag, under act too; output `cert`. Run it before `ext` packs the modules, in a job of the tag-only `release` environment |
@@ -213,6 +215,62 @@ variables their comments in `just/ext.just` & `just/module.just` list, so a repo
 A new base or kernel needs a new image, but `release-tag` releases only for `feat` & `fix` commits. Pin the base
 by digest in the repository (`base: ghcr.io/defrostediceman/fedora-bootc:45@sha256:...`), and let Renovate (or a
 scheduled job) bump the pin with a `fix(deps): ...` commit: that commit is the release.
+
+## Bootc images
+
+An image that a machine starts from, built with a Containerfile, needs two more steps before it is published:
+
+- **`chunk`** makes a layer for each package. Without it, an update downloads everything that one `RUN` wrote, even if one
+  package changed. It changes only times: it compares the modes, owners, sizes, link targets, capabilities & the config
+  before & after. Begin each `RUN` that installs packages with `export SOURCE_DATE_EPOCH=0`, or files that the installation
+  writes, such as the package database, hold the time of the build, & are new each time.
+- **`seal`** makes the UKI, one file with the kernel, the initramfs & the kernel's command line, & puts it in
+  `/boot/EFI/Linux`. The command line holds a digest of all other files, so that UKI starts that image only. By default it is
+  strict: a file that has no fs-verity, the kernel's check of a file each time it is read, isn't used. A disk whose
+  filesystem has no fs-verity needs `allow-missing-verity`. [seal/Containerfile](seal/Containerfile) has the steps.
+
+In a workflow, after the build:
+
+```yaml
+steps:
+  - uses: defrostediceman/actions/checkout@main
+  - uses: defrostediceman/actions/free-space@main
+  - uses: defrostediceman/actions/setup-podman@main
+  - run: podman build -t localhost/server:45 .
+  - uses: defrostediceman/actions/chunk@main
+    with:
+      image: localhost/server:45
+  - uses: defrostediceman/actions/seal@main
+    with:
+      image: localhost/server:45
+      out: localhost/server:45-sealed
+      # without these two it is not signed, & starts only with Secure Boot off
+      secureboot-key: ${{ secrets.SECUREBOOT_KEY }}
+      secureboot-cert: keys/secureboot.crt
+```
+
+By hand, from a clone of this repository in `../actions`, with podman, `just` & `jq`:
+
+```console
+$ recipe() { just --justfile ../actions/just/shared.just --working-directory . "$@"; }
+$ IMAGE=localhost/server:45 recipe chunk
+$ IMAGE=localhost/server:45 OUT=localhost/server:45-sealed recipe seal
+$ IMAGE=localhost/server:45-sealed recipe seal-check
+```
+
+To sign, also give `seal` `SECUREBOOT_KEY="$(< my.key)" SECUREBOOT_CERT=my.crt`. The keys are secrets of `podman build`: they
+get into no layer. The comments in [just/bootc.just](just/bootc.just) explain every variable. `seal` checks its own result as
+`seal-check` does: the files have the digest that is in the UKI, & the signature is the certificate's. An image that has a UKI
+already is refused.
+
+What only one repository needs, such as shim, add-ons for the UKI or rules for the command line, stays there: what goes into `/usr`
+before `seal`, & checks after it.
+
+### An image of your own
+
+For your own version of an image that is published & sealed already, you need neither of the two, nor a clone. Its layers are
+already split, & yours go on top. Copy [seal/example/Containerfile](seal/example/Containerfile), put your packages & files where
+`htop` is, & run `podman build -t localhost/my-server .` beside it. It takes the old UKI out & makes the new one.
 
 ## Running CI locally with act
 

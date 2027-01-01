@@ -6,6 +6,7 @@
 # `just`, which would find the caller's justfile, or no just at all.
 
 import 'act.just'
+import 'bootc.just'
 import 'checkout.just'
 import 'ext.just'
 import 'lint.just'

@@ -232,6 +232,35 @@ jobs:
           run: build hello
           root: true
 
+  bootc:
+    name: Bootc (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: defrostediceman/actions/checkout@main
+      - uses: ./checkout
+      - uses: ./free-space
+      - uses: ./setup-podman
+      - uses: ./setup-just
+      - run: just test-chunk
+      - run: just test-seal
+      # the actions themselves, as a caller uses them, here with root's podman
+      - run: sudo env -u XDG_RUNTIME_DIR "$(command -v just)" _unsealed-image localhost/ci:45
+      - uses: ./chunk
+        with:
+          image: localhost/ci:45
+          root: true
+      - uses: ./seal
+        with:
+          image: localhost/ci:45
+          out: localhost/ci:45-sealed
+          root: true
+      - run: sudo podman image exists localhost/ci:45-sealed
+
   ext:
     name: Ext (${{ matrix.runner }})
     strategy:
