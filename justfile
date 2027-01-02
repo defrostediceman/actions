@@ -1940,7 +1940,7 @@ test-release-workflow:
     holds "promote.yaml takes its sums & no more than it needs" "$promote" '.permissions == {} and .jobs.promote.permissions == {contents: "write"} and (.jobs.promote.steps | length) == 1 and .jobs.promote.steps[0].with == {step: "promote", sums: "${{{{ inputs.sums }}"}'
     holds "the step gives the token to those that need it" "$step" '.runs.steps[2].env.GH_TOKEN | contains("start") and contains("draft") and contains("promote") and (contains("sign") | not)'
     # the two recipes that run the caller's, which mustn't see the settings of release-step, such as STEP
-    holds "check & build run the caller's recipes" "$release" "$steps"'(.jobs.check.steps[-1] | step("check")) and (.jobs.build.steps[3] | step("build"))'
+    holds "check & build run the caller's recipes" "$release" "$steps"'(.jobs.check.steps[-1] | step("check") and .env == {CHECK: "${{{{ inputs.check }}"}) and (.jobs.build.steps[3] | step("build") and .env == {ASSETS: "${{{{ inputs.assets }}", TAG: "${{{{ needs.verify.outputs.tag }}"})'
     t=$(mktemp -d)
     trap 'rm -rf -- "$t"' EXIT
     printf 'ci:\n    @printf "ci "\ne2e:\n    @echo "e2e${STEP-}"\nassets tag dir:\n    @echo "{{{{ tag }}${STEP-}" > "{{{{ dir }}/version"\n' > "$t/justfile"
