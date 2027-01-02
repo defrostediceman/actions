@@ -19,8 +19,8 @@ _module_sigtail := '''
 # there is replaced. Each is then checked: one signature, which the certificate verifies over the rest. A
 # compressed module is refused: sign it before compressing. MODULE_SIGN_TEST=1 signs with a key made for the run
 # instead, for dry runs & act, & refuses any tag, under act too; its certificate (DER) is the output `cert`. Run it in a
-# job of the tag-only release environment, before ext-build packs the modules: ext-build refuses unsigned ones.
-[group('ext')]
+# job of the tag-only release environment, before the modules are packed.
+[group('module')]
 [positional-arguments]
 module-sign dir:
     #!/usr/bin/env bash
@@ -48,7 +48,7 @@ module-sign dir:
         cert=$(realpath -e -- "$MODULE_CERT")
         mounts+=(-v "$cert:/cert/given:ro")
     fi
-    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image ext)
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image module-sign)
     podman run --rm --network=none --security-opt label=disable "${mounts[@]}" -e MODULE_SIGNING_KEY -e TEST="$test" "$image" bash -euo pipefail -c '
         fail() { echo "module-sign: $*" >&2; exit 1; }
         {{ _module_sigtail }}

@@ -91,7 +91,7 @@ More that its folder can have:
 | `patches/*.patch` | changes to files of its packages. If one no longer fits, the build stops & names it |
 | `Containerfile` | for what is easier to make in one. It gets `BASE` & `VERSION` as `ARG`s, & the files in its last stage are added to `mkosi.extra`. `COPY` can't see `keys/`, but `RUN --mount=type=bind` can: give that one file, never the whole folder |
 | `mkosi.build` & mkosi's other files | as the manual says. `mkosi.sandbox/etc/yum.repos.d` can have more repositories |
-| `mkosi.extra/usr/lib/extension-release.d/extension-release.NAME` | what the machine must be, if it isn't just BASE: `ID=`, `VERSION_ID=`. Also `EXTENSION_RESTART_UNITS=`, the units to start once it is merged. mkosi adds the rest |
+| `mkosi.extra/usr/lib/extension-release.d/extension-release.NAME` | what the machine must be, if it isn't just BASE: `ID=`, `VERSION_ID=`. Also `EXTENSION_RESTART_UNITS=`, the units to start once it is merged. The merge waits for them, so each needs `DefaultDependencies=no` & an `After=` of no more than `local-fs.target`, or the boot can hang. mkosi adds the rest |
 
 ## Sign & publish
 
