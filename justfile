@@ -944,7 +944,8 @@ test-seal:
     run=(just --justfile just/shared.just --working-directory .)
     signed=(SECUREBOOT_KEY="$key" SECUREBOOT_CERT="$dir/a.crt" PCR_KEY="$pcr" PCR_PUBLIC_KEY="$dir/pcr-a.pub")
 
-    env IMAGE="$image" OUT="$image-signed" "${signed[@]}" "${run[@]}" seal 2>&1 | tee "$dir/log"
+    mkdir "$dir/tmp"
+    env TMPDIR="$dir/tmp" IMAGE="$image" OUT="$image-signed" "${signed[@]}" "${run[@]}" seal 2>&1 | tee "$dir/log"
     refuses "this image has a UKI already" IMAGE="$image-signed" OUT="$image-changed" "${run[@]}" seal
     refuses "is not signed for this certificate" IMAGE="$image-signed" SECUREBOOT_CERT="$dir/b.crt" "${run[@]}" seal-check
     refuses "another public key for PCR 11" IMAGE="$image-signed" PCR_PUBLIC_KEY="$dir/pcr-b.pub" "${run[@]}" seal-check
@@ -955,16 +956,16 @@ test-seal:
     podman build -q -t "$image-changed" - > /dev/null <<< "FROM $image-signed"$'\nRUN echo more >> /usr/share/test/file'
     refuses "the files have the digest" IMAGE="$image-changed" "${run[@]}" seal-check
 
-    # One line of each key, looked for in every layer, the config & history, & in what the build printed. The public key, which has
+    # One line of each key, looked for in every layer, the config & history, & in what the build printed & left behind. The public key, which has
     # to be in the UKI, shows that this finds one
     podman save -q -o "$dir/image.tar" "$image-signed"
     podman history --no-trunc "$image-signed" > "$dir/history"
     grep -qaF "$(sed -n 2p "$dir/pcr-a.pub")" "$dir/image.tar" || fail "the search for keys finds nothing"
     for k in a pcr-a; do
-        if grep -laF "$(sed -n 2p "$dir/$k.key")" "$dir/image.tar" "$dir/history" "$dir/log"; then fail "$k.key is in the file above"; fi
+        if grep -rlaF "$(sed -n 2p "$dir/$k.key")" "$dir/"{image.tar,history,log,tmp}; then fail "$k.key is in the file above"; fi
     done
     rm "$dir/image.tar"
-    echo "ok   no key in the image or the log"
+    echo "ok   no key in the image, the log or the temporary folder"
 
     env IMAGE="$image" OUT="$image-loose" ALLOW_MISSING_VERITY=1 "${run[@]}" seal
     refuses "not strict" IMAGE="$image-loose" "${run[@]}" seal-check

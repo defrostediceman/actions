@@ -49,23 +49,24 @@ seal:
     #!/usr/bin/env bash
     set -euo pipefail
     : "${IMAGE:?the local image to seal}" "${OUT:?the name of the sealed image}"
-    id=$(mktemp "${TMPDIR:-/var/tmp}/seal.XXXXXX")
-    trap 'rm -f -- "$id"' EXIT
+    work=$(mktemp -d "${TMPDIR:-/var/tmp}/seal.XXXXXX")
+    trap 'rm -rf -- "$work"' EXIT
     secrets=()
     # its two halves: pair KEY FILE, both the names of variables
     pair() {
         [[ -n ${!1:-}${!2:-} ]] || return 0
         [[ -n ${!1:-} && -n ${!2:-} ]] || { echo "seal: $1 & $2 go together" >&2; exit 1; }
-        # with no type, podman would take the variable $2, a file's name, for the secret
-        secrets+=(--secret "id=$1,type=env,env=$1" --secret "id=$2,type=file,src=${!2}")
+        # a file that this deletes: podman leaves one behind for a secret that is a variable. With no type it would take the variable $2
+        (umask 077 && printf '%s\n' "${!1}" > "$work/$1")
+        secrets+=(--secret "id=$1,type=file,src=$work/$1" --secret "id=$2,type=file,src=${!2}")
     }
     pair SECUREBOOT_KEY SECUREBOOT_CERT
     pair PCR_KEY PCR_PUBLIC_KEY
     # NOW, as podman does not see that a key changed, & would take the UKI it made with the last one
     podman build --pull=never --security-opt label=disable ${PODMAN_ARGS:-} ${secrets[@]+"${secrets[@]}"} --build-arg "IMAGE=$IMAGE" --build-arg "NOW=$(date +%s)" \
-        --build-arg "ALLOW_MISSING_VERITY=${ALLOW_MISSING_VERITY:-}" --build-arg "UKIFY_ARGS=${UKIFY_ARGS:-}" --iidfile "$id" "{{ source_directory() }}/../seal"
-    env TOOLS="$IMAGE" IMAGE="$(< "$id")" "{{ just_executable() }}" --justfile "{{ justfile() }}" --working-directory . seal-check
-    podman tag "$(< "$id")" "$OUT"
+        --build-arg "ALLOW_MISSING_VERITY=${ALLOW_MISSING_VERITY:-}" --build-arg "UKIFY_ARGS=${UKIFY_ARGS:-}" --iidfile "$work/id" "{{ source_directory() }}/../seal"
+    env TOOLS="$IMAGE" IMAGE="$(< "$work/id")" "{{ just_executable() }}" --justfile "{{ justfile() }}" --working-directory . seal-check
+    podman tag "$(< "$work/id")" "$OUT"
     echo "seal: $OUT"
 
 # Is the local image IMAGE sealed as it should be? Its files have the digest in the UKI's command line, it asks for fs-verity unless
