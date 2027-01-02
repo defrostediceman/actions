@@ -13,7 +13,7 @@ import 'just/shared.just'
 default:
     @just --list
 
-ci: shellcheck _recipes actionlint action-just pins
+ci: shellcheck _recipes actionlint action-just digests pins
 
 # The actions' shell steps, as GitHub runs them
 shellcheck:
@@ -97,6 +97,11 @@ _actions:
 
 actionlint:
     podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ actionlint }}
+
+# Each image that a Containerfile here starts from has its digest: some are given signing keys. In seal/ it is the caller's
+digests:
+    @! grep -nE '^FROM [^ ]+[:/]' Containerfile mkosi/Containerfile setup-podman/*/Containerfile | grep -v '@sha256:[0-9a-f]\{64\}'
+    @echo "digests: ok"
 
 # The checksums beside the versions of just and act, against the checksums each release publishes: check, or write
 # them after Renovate moves a version, once each download matches
