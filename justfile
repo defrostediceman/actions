@@ -368,8 +368,7 @@ test-rpm-sign:
     just test-rpm-build "$dir/rpms"
     just test-rpm-build "$dir/other"
     mkdir "$dir/key"
-    podman run --rm --security-opt label=disable -v "$dir/key:/out" {{ fedora_image }} bash -euo pipefail -c '
-        dnf -q install -y sequoia-sq >/dev/null
+    podman run --rm --network=none --security-opt label=disable -v "$dir/key:/out" "$(just --justfile just/shared.just _tools-image rpm-sign)" bash -euo pipefail -c '
         export HOME=$(mktemp -d)
         sq key generate --batch --own-key --without-password --profile rfc9580 --cipher-suite mldsa65-ed25519 \
             --can-sign --cannot-encrypt --cannot-authenticate --name other --expiration 1d \
@@ -431,6 +430,9 @@ test-sysext:
         # the root, which mounts as unlabeled_t without one
         grep -aqx "/ x security.selinux=system_u:object_r:root_t:s0" <<<"$listing"
         grep -aqx "usr/bin/sysext-test-zz-hard L usr/bin/sysext-test-hello" <<<"$listing"
+    [[ $(just --justfile just/shared.just --show rpm-sign) == *"podman run --rm --network=none "* ]] || {
+        echo "test-rpm-sign: the container that has the key has the network" >&2; exit 1
+    }
         grep -aqx "usr/lib/extension-release.d/extension-release.sysext-test x user.extension-release.strict=false" <<<"$listing"
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system'\'' ]]
         [[ $(unsquashfs -cat /out/sysext-test-1.0-x86-64.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nARCHITECTURE=x86-64\nSYSEXT_SCOPE=system'\'' ]]'
