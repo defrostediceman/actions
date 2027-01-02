@@ -173,6 +173,11 @@ pins mode="check":
 
 repin: (pins "write")
 
+# Run in CI after ./checkout with its defaults: it is the run's commit & no other
+test-checkout-shallow:
+    test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+    test "$(git rev-parse --is-shallow-repository)" = true
+
 # Run in CI: a second checkout of all history in the same folder drops a tag that was deleted in between
 test-checkout-tags:
     #!/usr/bin/env bash
@@ -195,6 +200,10 @@ test-checkout-tags:
         echo "test-checkout-tags: it has the tags" "$(git -C "$t/work" tag)" >&2; exit 1
     }
     echo "test-checkout-tags: ok"
+
+# Run in CI before setup-just: an action has put the pinned just first on the PATH
+test-just-path:
+    test "$(command -v just)" = "$RUNNER_TEMP/just/just"
 
 # Run in CI after ./checkout: the token is on disk only when kept, and then works.
 test-checkout persist:
@@ -286,6 +295,11 @@ test-podman major=`sed -n 's/^    default: "\(.*\)"$/\1/p' setup-podman/action.y
         docker run --rm {{ busybox }} true || die "docker does not run"
     fi
     echo "podman ok"
+
+# Run in CI after ./setup-podman: what test-podman-before noted has not changed
+test-podman-after:
+    sha256sum -c "$RUNNER_TEMP/containers.sums"
+    test "$(stat -c %a /usr/local/bin)" = "$(cat "$RUNNER_TEMP/bin.mode")"
 
 # Run in CI after ./lint: titles & ranges pass or fail as they should
 test-lint:
@@ -416,7 +430,20 @@ test-rpm-sign:
     refuses "test signing refused" env GITHUB_REF=refs/tags/v1.0.0 ACT= RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms"
     refuses "is not the key of" env RPM_SIGNING_KEY="$(< "$dir/key/private")" just --justfile just/shared.just rpm-sign "$dir/other"
     refuses "RPM_SIGNING_KEY is not set" env RPM_SIGNING_KEY= just --justfile just/shared.just rpm-sign "$dir/other"
+    [[ $(just --justfile just/shared.just --show rpm-sign) == *"podman run --rm --network=none "* ]] || {
+        echo "test-rpm-sign: the container that has the key has the network" >&2; exit 1
+    }
     echo "test-rpm-sign: ok"
+
+# The tree of a sysext in TREE, with a program that prints NAME-ok
+[positional-arguments]
+test-extension-tree tree name:
+    @install -D -m 0755 /dev/stdin "$1/usr/bin/$2-hello" <<< $'#!/bin/sh\n'"echo $2-ok"
+
+# The tree of a confext in TREE, with one file
+[positional-arguments]
+test-extension-conf tree:
+    @install -D -m 0644 /dev/stdin "$1/etc/ext-test/hello.conf" <<< hello
 
 # Run in CI: sysext builds the same image twice from a tree, labels it, builds one from an RPM, and
 # refuses what would not merge
@@ -440,7 +467,7 @@ test-sysext:
     inspect() { podman run --rm --security-opt label=disable -v "$dir/out:/out:ro" "$image" bash -euo pipefail -c "$1"; }
 
     # from a tree, the same bytes twice, for any architecture or one
-    install -D -m 0755 /dev/stdin "$dir/tree/usr/bin/sysext-test-hello" <<< $'#!/bin/sh\necho sysext-test-ok'
+    just test-extension-tree "$dir/tree" sysext-test
     ln "$dir/tree/usr/bin/sysext-test-hello" "$dir/tree/usr/bin/sysext-test-zz-hard"
     ln -s sysext-test-hello "$dir/tree/usr/bin/sysext-test-soft"
     # binary data, which must not be read as entries of the image
@@ -458,9 +485,6 @@ test-sysext:
         # the root, which mounts as unlabeled_t without one
         grep -aqx "/ x security.selinux=system_u:object_r:root_t:s0" <<<"$listing"
         grep -aqx "usr/bin/sysext-test-zz-hard L usr/bin/sysext-test-hello" <<<"$listing"
-    [[ $(just --justfile just/shared.just --show rpm-sign) == *"podman run --rm --network=none "* ]] || {
-        echo "test-rpm-sign: the container that has the key has the network" >&2; exit 1
-    }
         grep -aqx "usr/lib/extension-release.d/extension-release.sysext-test x user.extension-release.strict=false" <<<"$listing"
         [[ $(unsquashfs -cat /out/sysext-test-1.0.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nSYSEXT_SCOPE=system'\'' ]]
         [[ $(unsquashfs -cat /out/sysext-test-1.0-x86-64.raw usr/lib/extension-release.d/extension-release.sysext-test) == $'\''ID=_any\nARCHITECTURE=x86-64\nSYSEXT_SCOPE=system'\'' ]]'
@@ -633,7 +657,7 @@ test-ext:
     image=$(just --justfile just/shared.just _tools-image ext)
 
     # from a tree, the same bytes twice
-    install -D -m 0755 /dev/stdin "$dir/sx/usr/bin/ext-test-hello" <<< $'#!/bin/sh\necho ext-test-ok'
+    just test-extension-tree "$dir/sx" ext-test
     ln -s ext-test-hello "$dir/sx/usr/bin/ext-test-soft"
     head -c 2000000 /dev/urandom > "$dir/sx/usr/bin/ext-test-data"
     # names with spaces, as themes have, leading & trailing too
@@ -648,7 +672,7 @@ test-ext:
 
     # a confext, with a unit restarted after each merge
     u=$dir/cx/etc/systemd/system
-    install -D -m 0644 /dev/stdin "$dir/cx/etc/ext-test/hello.conf" <<< "hello"
+    just test-extension-conf "$dir/cx"
     install -D -m 0644 /dev/stdin "$u/ext-test.service" <<< $'[Unit]\nDefaultDependencies=no\nAfter=local-fs.target\n[Service]\nExecStart=/usr/bin/true'
     build EXT_KIND=confext EXT_NAME=ext-conf EXT_TREE="$dir/cx" EXT_RELOAD_MANAGER=1 EXT_RESTART_UNITS=ext-test.service
 
@@ -878,6 +902,10 @@ test-ext:
         if fetch /tmp/other.pub; then echo "test-ext: fetched with another key" >&2; exit 1; fi'
     echo "test-ext: ok"
 
+# Run in CI before ./mkosi: its example's extensions, where a caller has its own
+test-mkosi-prepare:
+    cp -r mkosi/example/extensions .
+
 # Run in CI: the extensions of mkosi/example, twice for the same bytes, merged & tested, unsigned & signed, published to a
 # registry here & fetched as a machine does. Then what must be refused. It asks for root, to merge them in a container
 test-mkosi:
@@ -998,12 +1026,20 @@ test-mkosi:
     refuses "SETUID names /usr/bin/mine, which isn't there, or isn't setuid" ext build setuid
     rm "$dir/output/hello-$arch/tested"
     refuses "it hasn't passed its test since it was built" ext publish hello
+    # the version is the one that was built, though publish isn't told of it
+    EXT_VERSION=2.0 ext build hello
+    touch "$dir/output/hello-$arch/tested"
+    ext publish hello
+    [[ $(skopeo inspect --raw --tls-verify=false "docker://$repo/hello:45-$arch" | jq -r '.annotations["org.opencontainers.image.version"]') == 2.0 ]] || fail "it isn't published as the version 2.0"
 
     # for one kernel, that of an OS image which is only here. Another extension on it doesn't get that kernel's version
     printf '[Build]\nEnvironment=KERNEL=yes\n' >> "$dir/extensions/hello/mkosi.conf"
     refuses "must have its kernel's version as SYSEXT_LEVEL" ext build hello
     printf 'FROM %s\nRUN echo "SYSEXT_LEVEL=$(ls /usr/lib/modules)" >> /usr/lib/os-release\n' "$(sed -n 's/.*BASE=//p' mkosi/example/extensions/mkosi.conf)" | podman build -q -t "$base" - > /dev/null
     export EXT_BASE=$base
+    # which is also the BASE that a mkosi.build sees
+    built base "[[ \$BASE == $base ]]"
+    ext build base
     ext build hello
     ext show hello > "$dir/shown"
     kernel=$(podman run --rm "$base" ls /usr/lib/modules)
@@ -1054,20 +1090,12 @@ test-seal:
     }
     just _unsealed-image "$image"
     for k in a b; do
-    # the version is the one that was built, though publish isn't told of it
-    EXT_VERSION=2.0 ext build hello
-    touch "$dir/output/hello-$arch/tested"
-    ext publish hello
-    [[ $(skopeo inspect --raw --tls-verify=false "docker://$repo/hello:45-$arch" | jq -r '.annotations["org.opencontainers.image.version"]') == 2.0 ]] || fail "it isn't published as the version 2.0"
         openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/$k.key" -out "$dir/$k.crt" -days 1 -subj "/CN=seal test $k" 2> /dev/null
         openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$dir/pcr-$k.key" 2> /dev/null
         openssl pkey -in "$dir/pcr-$k.key" -pubout -out "$dir/pcr-$k.pub"
     done
     key=$(< "$dir/a.key") pcr=$(< "$dir/pcr-a.key")
     run=(just --justfile just/shared.just --working-directory .)
-    # which is also the BASE that a mkosi.build sees
-    built base "[[ \$BASE == $base ]]"
-    ext build base
     signed=(SECUREBOOT_KEY="$key" SECUREBOOT_CERT="$dir/a.crt" PCR_KEY="$pcr" PCR_PUBLIC_KEY="$dir/pcr-a.pub")
 
     mkdir "$dir/tmp"
@@ -1540,6 +1568,9 @@ test-release-files:
     chmod +x "$t/cosign/podman"
     echo '{}' > "$t/bundle"
     keyless=(env PATH="$t/cosign:$PATH" FAKE="$t" GITHUB_REF=refs/tags/v1.1.0 WORKFLOW_REF=w/a/.github/workflows/release.yaml@refs/heads/main PROVENANCE="$t/bundle" "${just[@]}")
+    # a name with .rpm in the middle is no RPM, whose signature would be looked for
+    mkdir "$t/text" && echo changes > "$t/text/changelog.rpm.txt"
+    SUMS=$(cd "$t/text" && sha256sum -- *) shared release-sums "$t/text" > /dev/null
     fresh
     unsigned > /dev/null
     : > "$t/output"
@@ -1568,9 +1599,6 @@ test-release-files:
     cp -r "$t/d" "$t/act"
     rm "$t/act/"*.sigstore.json
     ACT=true RELEASE_SIGN_TEST=1 GITHUB_OUTPUT='' "${keyless[@]}" release-sign "$t/act" > /dev/null || die "no test signing under act"
-    # a name with .rpm in the middle is no RPM, whose signature would be looked for
-    mkdir "$t/text" && echo changes > "$t/text/changelog.rpm.txt"
-    SUMS=$(cd "$t/text" && sha256sum -- *) shared release-sums "$t/text" > /dev/null
     cp -r "$t/d" "$t/two"
     echo garbage > "$t/two/zz-provenance.sigstore.json"
     refuses "not exactly a release's files" "${keyless[@]}" release-verify "$t/two"
@@ -1897,7 +1925,7 @@ test-release-workflow:
     holds "RPMs are signed with the real key" "$release" '[.jobs.sign.steps[2].with] == [{dir: "release", key: "${{{{ secrets.RPM_SIGNING_KEY }}"}]'
     holds "nothing after verify but by way of it" "$release" '(.jobs | map_values(.needs)) == {verify: null, check: "verify", build: ["verify", "check"], sign: "build", draft: "sign", promote: ["sign", "draft"]}'
     holds "no job runs whatever came before" "$release" '[.jobs[] | .if // empty] == ["inputs.promote"] and ([.. | .["continue-on-error"]? // empty] == [])'
-    holds "no caller's code in verify, sign, draft or promote" "$release" '[.jobs | .verify, .sign, .draft, .promote | .steps[] | select(.run)] == []'
+    holds "no caller's code in verify, sign, draft or promote" "$release" "$steps"'[.jobs | .verify, .sign, .draft, .promote | .steps[] | select(.run or step("check") or step("build"))] == []'
     holds "sign checks nothing out" "$release" '[.jobs.sign.steps[].uses | select(test("checkout"))] == []'
     holds "verify reads the tag, then the workflow called" "$release" "$steps"'.jobs.verify.steps | (.[1].uses == "defrostediceman/actions/verify-tag@main") and (.[2] | step("start") and .with.job == "${{{{ toJSON(job) }}" and .with["workflow-ref"] == "defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main")'
     holds "sign checks the build's sums first" "$release" "$steps"'.jobs.sign.steps | (.[0].uses | startswith("actions/download-artifact@")) and (.[1] | step("recheck") and .with.sums == "${{{{ needs.build.outputs.sums }}" and .if == null)'
@@ -1911,13 +1939,17 @@ test-release-workflow:
     }
     holds "promote.yaml takes its sums & no more than it needs" "$promote" '.permissions == {} and .jobs.promote.permissions == {contents: "write"} and (.jobs.promote.steps | length) == 1 and .jobs.promote.steps[0].with == {step: "promote", sums: "${{{{ inputs.sums }}"}'
     holds "the step gives the token to those that need it" "$step" '.runs.steps[2].env.GH_TOKEN | contains("start") and contains("draft") and contains("promote") and (contains("sign") | not)'
-    # the check job's own script, with stand-ins for just
+    # the two recipes that run the caller's, which mustn't see the settings of release-step, such as STEP
+    holds "check & build run the caller's recipes" "$release" "$steps"'(.jobs.check.steps[-1] | step("check")) and (.jobs.build.steps[3] | step("build"))'
     t=$(mktemp -d)
     trap 'rm -rf -- "$t"' EXIT
-    printf '#!/bin/sh\necho "$*"\n' > "$t/just"
-    chmod +x "$t/just"
-    script=$(jq -r '.jobs.check.steps[-1].run' <<< "$release")
-    check() { PATH="$t:$PATH" CHECK=$1 bash -eo pipefail -c "$script"; }
+    printf 'ci:\n    @printf "ci "\ne2e:\n    @echo "e2e${STEP-}"\nassets tag dir:\n    @echo "{{{{ tag }}${STEP-}" > "{{{{ dir }}/version"\n' > "$t/justfile"
+    shared() { env STEP=x RUNNER_TEMP="$t" just --justfile just/shared.just --working-directory "$t" "$1"; }
+    ASSETS=assets TAG=v1.0.0 shared release-build
+    [[ $(< "$t/release/version") == v1.0.0 ]] || {
+        echo "test-release-workflow: build wrote $(< "$t/release/version")" >&2; exit 1
+    }
+    check() { CHECK=$1 shared release-check; }
     for names in "ci e2e" $'ci\ne2e\n' $'\n ci\te2e '; do [[ "$(check "$names")" == "ci e2e" ]] || {
         echo "test-release-workflow: check ran $(check "$names")" >&2; exit 1
     }; done
