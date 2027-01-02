@@ -448,7 +448,7 @@ _checks:
     [[ -z $caps ]] || fail "an extension can't give file capabilities, which these need: $caps"
     bad=$(find "${tops[@]}" \( ! -type f ! -type d ! -type l -o -name '*[[:cntrl:]]*' \) -printf '/%p ')
     [[ -z $bad ]] || fail "devices, sockets & names with control characters are refused: $bad"
-    bad=$(find "${tops[@]}" -regextype posix-extended -regex '(usr/lib|usr/local/lib|etc)/(os-release|verity\.d|systemd/(sysext|confext|system)\.conf(\.d)?|systemd/system/((systemd-\.)?service\.d|systemd-(sysext|confext)[^/]*))' -printf '/%p ')
+    bad=$(find "${tops[@]}" -regextype posix-extended -regex '(usr/lib|usr/local/lib|etc)/(os-release|verity\.d|systemd/(sysext|confext|system)\.conf(\.d)?|systemd/system/((systemd-(sysupdate-(notify-)?)?\.)?(service|socket)\.d|systemd-(sysext|confext|sysupdate-notify-sysext)[^/]*))' -printf '/%p ')
     [[ -z $bad ]] || fail "these would change what the machine is, or trusts: $bad"
 
     # Only the setuid programs that SETUID names stay so. They must be root's already, as every file of the image will be

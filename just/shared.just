@@ -8,14 +8,14 @@
 import 'act.just'
 import 'bootc.just'
 import 'checkout.just'
-import 'ext.just'
 import 'lint.just'
 import 'module.just'
 import 'publish.just'
 import 'release.just'
 import 'rpm.just'
-import 'sysext.just'
 import 'runner.just'
+
+containerfile := source_directory() / "../Containerfile"
 
 # The image of a recipe's tools, built here from Containerfile's STAGE once for each version of that file, and printed
 [private]
