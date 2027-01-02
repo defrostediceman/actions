@@ -29,14 +29,14 @@ jobs:
       - if: ${{ !env.ACT }}
         uses: ./checkout
       - if: ${{ !env.ACT }}
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && test "$(git rev-parse --is-shallow-repository)" = true
+        run: just test-checkout-shallow
       - uses: ./checkout
         with:
           fetch-depth: 0
           persist-credentials: ${{ matrix.persist }}
       # Before setup-just: an action installs the pinned just itself, first on the PATH.
       - if: ${{ !env.ACT }}
-        run: test "$(command -v just)" = "$RUNNER_TEMP/just/just"
+        run: just test-just-path
       - uses: ./setup-podman
       - uses: ./setup-just
       - if: ${{ !env.ACT }}
@@ -76,7 +76,7 @@ jobs:
           title: "ci: a title"
       - run: just test-podman ${{ matrix.version }}
       - if: ${{ !env.ACT }}
-        run: sha256sum -c "$RUNNER_TEMP/containers.sums" && test "$(stat -c %a /usr/local/bin)" = "$(cat "$RUNNER_TEMP/bin.mode")"
+        run: just test-podman-after
 
   free-space:
     name: Free space (${{ matrix.runner }})
@@ -119,6 +119,7 @@ jobs:
         run: just test-podman
       - uses: ./setup-podman
       - run: just test-lint
+      - run: just test-checkout-tags
       - run: just test-act
       - run: just test-rpm-recipe
       - run: just test-rpm-sign
@@ -151,6 +152,12 @@ jobs:
       - run: just test-release-files
       - run: just test-release-verify
       - run: just test-release-workflow
+      # as the check job of release.yaml does: the action must get CHECK
+      - uses: ./release-step
+        with:
+          step: check
+        env:
+          CHECK: digests
       # the steps as the workflow runs them
       - run: just test-rpm-build "$RUNNER_TEMP/release"
       - id: hash
@@ -192,7 +199,7 @@ jobs:
       - uses: ./setup-just
       - run: just test-sysext
       # the action itself, as a caller uses it
-      - run: install -D -m 0755 /dev/stdin "$RUNNER_TEMP/tree/usr/bin/sysext-test-hello" <<< $'#!/bin/sh\necho sysext-test-ok'
+      - run: just test-extension-tree "$RUNNER_TEMP/tree" sysext-test
       - id: sysext
         uses: ./sysext
         with:
@@ -222,7 +229,7 @@ jobs:
       - uses: ./setup-just
       - run: just test-mkosi
       # the action itself, as a caller uses it
-      - run: cp -r mkosi/example/extensions .
+      - run: just test-mkosi-prepare
       - uses: ./mkosi
         with:
           run: build motd
@@ -277,7 +284,7 @@ jobs:
       - run: just test-ext
       - run: just test-module
       # the action itself, as a caller's pull requests use it
-      - run: install -D -m 0755 /dev/stdin "$RUNNER_TEMP/tree/usr/bin/ext-test-hello" <<< $'#!/bin/sh\necho ext-test-ok'
+      - run: just test-extension-tree "$RUNNER_TEMP/tree" ext-test
       - id: ext
         uses: ./ext
         with:
@@ -293,7 +300,7 @@ jobs:
         env:
           IMAGE: ${{ steps.ext.outputs.image }}
           CERT: ${{ steps.ext.outputs.cert }}
-      - run: install -D -m 0644 /dev/stdin "$RUNNER_TEMP/conf/etc/ext-test/hello.conf" <<< hello
+      - run: just test-extension-conf "$RUNNER_TEMP/conf"
       - uses: ./ext
         with:
           kind: confext

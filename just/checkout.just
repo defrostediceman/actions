@@ -48,7 +48,8 @@ checkout:
     if [[ "$INPUT_FETCH_DEPTH" == 0 ]]; then
         shallow=()
         [[ "$(git rev-parse --is-shallow-repository)" == false ]] || shallow=(--unshallow)
-        git fetch -q --prune --tags "${shallow[@]}" -- origin '+refs/heads/*:refs/remotes/origin/*'
+        # the tags by name too: --prune leaves those of --tags that were deleted on GitHub
+        git fetch -q --prune "${shallow[@]}" -- origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
         git fetch -q -- origin "$INPUT_REF"
     else
         git fetch -q --no-tags --depth="$INPUT_FETCH_DEPTH" -- origin "$INPUT_REF"

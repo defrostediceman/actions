@@ -13,6 +13,9 @@ whole() {
 }
 '''
 
+# just on the caller's own justfile, without the settings of release-step, which a recipe there could take for its own
+_caller_just := "env -u STEP -u DIR -u SUMS -u PROVENANCE -u JOB -u WORKFLOW_REF -u RELEASE_UNSIGNED -u SUMS_SIGNING_KEY -u GH_TOKEN " + quote(just_executable())
+
 # Fails unless TAG is vMAJOR.MINOR.PATCH, with an optional SemVer prerelease
 [group('release')]
 [positional-arguments]
@@ -181,3 +184,23 @@ verify-tag:
     git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || fail "$tag is not on main"
     printf 'tag=%s\ncommit=%s\n' "$tag" "$GITHUB_SHA" >> "${GITHUB_OUTPUT:-/dev/null}"
     echo "verify-tag: $tag is annotated, names $GITHUB_SHA & is on main"
+
+# release.yaml's check job: runs the caller's recipes named in CHECK, on one line or several. With none, just would run the
+# default one & pass
+[group('release')]
+release-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    read -rd '' -a recipes <<< "$CHECK" || true
+    ((${#recipes[@]})) || {
+        echo "release: check names no recipe" >&2; exit 1
+    }
+    {{ _caller_just }} "${recipes[@]}"
+
+# release.yaml's build job: runs the caller's recipe ASSETS, given TAG & an empty directory
+[group('release')]
+release-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir "$RUNNER_TEMP/release"
+    {{ _caller_just }} "$ASSETS" "$TAG" "$RUNNER_TEMP/release"

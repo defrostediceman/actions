@@ -36,7 +36,7 @@ steps:
 ```
 
 Use `@main`: a change here reaches every repository at once, and `main` takes changes only through pull
-requests that pass CI. `just ci` lints the actions' shell steps, the shell inside every recipe and the workflows, and checks that each action installs `just` as `setup-just` does.
+requests that pass CI. `just ci` lints the actions' shell steps, the shell inside every recipe and the workflows, and checks that each action installs `just` as `setup-just` does, and that each image used here is pinned by its digest.
 
 A repository tags its releases with this workflow, and no release pull request or hand-made tag:
 

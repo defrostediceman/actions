@@ -146,9 +146,9 @@ sysext out:
         tree=$(realpath -e -- "$SYSEXT_TREE")
         mounts+=(-v "$tree:/tree:ro")
     else
-        # split on spaces, but no pattern in it is expanded: give files or directories
+        # split on spaces & lines, but no pattern in it is expanded: give files or directories
         set -f
-        read -ra given <<< "$SYSEXT_RPMS"
+        read -rd '' -a given <<< "$SYSEXT_RPMS" || true
         set +f
         for r in "${given[@]}"; do
             if [[ -d $r ]]; then

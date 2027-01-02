@@ -2,7 +2,7 @@ name: Release step
 description: Run one step of a release on a directory of files. For release.yaml & promote.yaml here, and a pull request's dry run.
 inputs:
   step:
-    description: start, hash, recheck, sums, sums-sign, sign, files, draft, promote or dry-run
+    description: start, check, build, hash, recheck, sums, sums-sign, sign, files, draft, promote or dry-run
     required: true
   dir:
     description: The directory of the release's files
@@ -70,7 +70,7 @@ runs:
       run: |
         just=("$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE")
         case "$STEP" in
-            start|promote) "${just[@]}" "release-$STEP" ;;
+            check|build|start|promote) "${just[@]}" "release-$STEP" ;;
             hash|recheck|sums|sums-sign|sign|files|draft|dry-run) "${just[@]}" "release-$STEP" "$DIR" ;;
             *) echo "release-step: no step $STEP" >&2; exit 1 ;;
         esac

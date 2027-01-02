@@ -1,5 +1,5 @@
 # mkosi, as Fedora packages it, & what the justfile & mkosi call beside it
-FROM quay.io/fedora/fedora:45
+FROM registry.fedoraproject.org/fedora:45@sha256:dc4565da9a995282fb0de7fbb78f1d7b6d1c7c50289019a3e4a1a7dc6c8145a0
 RUN dnf -y -q install --setopt=install_weak_deps=False --setopt=minrate=100k --setopt=timeout=10 \
     mkosi attr cpio createrepo_c distribution-gpg-keys dnf5 erofs-utils jq openssl patch skopeo systemd-repart systemd-udev \
     util-linux veritysetup && dnf clean all

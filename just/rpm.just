@@ -50,6 +50,8 @@ rpm-sign dir:
     ((${#rpms[@]})) || {
         echo "rpm-sign: no RPMs in $1" >&2; exit 1
     }
+    # its packages are installed here, before the key is near. The signing itself has no network
+    image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image rpm-sign)
     keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"' EXIT
     test=false
@@ -68,9 +70,8 @@ rpm-sign dir:
         cp -- "{{ rpm_key }}" "$keys/public"
     fi
     # label=disable, not :z, which would relabel the caller's files
-    podman run --rm --security-opt label=disable -e TEST="$test" -v "$dir:/rpms" -v "$keys:/keys" \
-        {{ fedora_image }} bash -euo pipefail -c '
-        dnf -q install -y rpm-sign sequoia-sq >/dev/null
+    podman run --rm --network=none --security-opt label=disable -e TEST="$test" -v "$dir:/rpms" -v "$keys:/keys" \
+        "$image" bash -euo pipefail -c '
         export HOME=$(mktemp -d)
         fingerprint() { sq inspect "$1" 2>/dev/null | sed -n "s/^ *Fingerprint: *//p" | head -1; }
         if [[ $TEST == true ]]; then

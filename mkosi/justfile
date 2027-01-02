@@ -94,10 +94,11 @@ build name arch=native: (_check name arch) _tools
     # IDs come from the name, to be the same from one build to the next. Our scripts come after the extension's own
     mkosi --include=/var/tmp/shared --include=/var/tmp/extensions --architecture={{ arch }} --output="$name" --output-directory=/var/tmp/out \
         ${version:+--image-id="$name" --image-version="$version"} --seed="$(uuidgen --sha1 --namespace @dns --name "$name-{{ arch }}")" \
-        --build-sources=. ${scripts:+--build-script=/after-build} --finalize-script=/checks ${DEBUG:+--debug} "${args[@]}" build 2>&1 | tee /var/tmp/log
+        --build-sources=. --environment=BASE="$base" ${scripts:+--build-script=/after-build} --finalize-script=/checks ${DEBUG:+--debug} "${args[@]}" build 2>&1 | tee /var/tmp/log
     mv "/var/tmp/out/$name.raw" /out/
     ! grep '^note: ' /var/tmp/log > /dev/null || { echo && grep '^note: ' /var/tmp/log; } # again, where they are seen
     EOF
+    printf %s "$version" > "$out/version" # `publish` reads it, as it may be run without this EXT_VERSION
     echo "built $(stat -c '%n, %s bytes' "$out"/*.raw)"
 
 # Merge it in a container of the OS & run its test. It asks for root (sudo, or run0), as the kernel checks images for root alone
@@ -186,6 +187,7 @@ publish name arch=native: (_check name arch) _tools
         echo "there is no keys/registry.key: just ext keygen" >&2; exit 1
     }
     image=$({{ again }} _image {{ name }} {{ arch }}) login=()
+    version=$(< "${image%/*}/version")
     if [[ ! -e ${image%/*}/tested ]]; then
         [[ {{ arch }} != {{ native }} ]] || {
             echo "it hasn't passed its test since it was built: just ext test {{ name }}" >&2; exit 1

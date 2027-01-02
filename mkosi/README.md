@@ -77,6 +77,13 @@ so is a file where nothing looks for it. These are the settings you need most:
 Four can be given for one run too, with `EXT_` in front, & win over the files: `EXT_BASE=localhost/my-os just ext build hello`. The others are
 `EXT_REGISTRY`, `EXT_TAG` & `EXT_VERSION`.
 
+The test uses root's podman. So with an image of your own on `localhost/`, build that, & build & test the extension, all as root. Or copy the
+image there before the test: `podman save localhost/my-os | sudo podman load`.
+
+Podman checks the signature of BASE only if the computer's `/etc/containers/policy.json` asks for it, & the usual one accepts any image. Files
+of BASE can get into what you sign, so if its images are signed, put their key in that file first, on the CI runner too
+(`man containers-policy.json`, & `man containers-registries.d` for where the signatures are).
+
 More that its folder can have:
 
 | | |

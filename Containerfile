@@ -24,6 +24,14 @@ dnf -q install -y --setopt=install_weak_deps=0 rpm-build >/dev/null 2>&1
 dnf clean all
 EOF
 
+# The rpm-sign recipe's tools, built locally
+FROM fedora AS rpm-sign
+RUN <<EOF
+set -e
+dnf -q install -y rpm-sign sequoia-sq >/dev/null 2>&1
+dnf clean all
+EOF
+
 # The ext recipes' tools, built locally: mkosi installs the packages, systemd-repart writes the signed image
 FROM fedora AS ext
 RUN <<'EOF'
