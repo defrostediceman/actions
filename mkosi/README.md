@@ -81,7 +81,8 @@ The test uses root's podman. So with an image of your own on `localhost/`, build
 image there before the test: `podman save localhost/my-os | sudo podman load`.
 
 Podman checks the signature of BASE only if the computer's `/etc/containers/policy.json` asks for it, & the usual one accepts any image. Files
-of BASE can get into what you sign, so if its images are signed, put their key in that file first, on the CI runner too.
+of BASE can get into what you sign, so if its images are signed, put their key in that file first, on the CI runner too
+(`man containers-policy.json`, & `man containers-registries.d` for where the signatures are).
 
 More that its folder can have:
 
