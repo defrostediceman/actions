@@ -30,7 +30,8 @@ runs:
     - shell: bash
       env:
         RUN: ${{ inputs.run }}
-        SUDO: ${{ inputs.root == 'true' && 'sudo -E env -u XDG_RUNTIME_DIR' || '' }}
+        # by name, as the sudo of newer Ubuntu & Fedora, sudo-rs, has no -E
+        SUDO: ${{ inputs.root == 'true' && 'sudo --preserve-env=EXT_BASE,EXT_REGISTRY,EXT_TAG,EXT_VERSION,DEBUG,REGISTRY_AUTH_FILE env -u XDG_RUNTIME_DIR' || '' }}
       # both are lists of words
       run: |
         # shellcheck disable=SC2086

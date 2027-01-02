@@ -167,7 +167,7 @@ steps:
 
 `each` does the commands that follow for every extension, goes on if one fails, & says at the end which did. `output/` has what was
 built: hand that to the job that runs `each publish`. For another architecture, use a runner that has it. `root: true` runs it all
-as root, for a runner whose user has no podman. Of the job's variables it then gets only `EXT_…`, `DEBUG`, `REGISTRY_AUTH_FILE` & `TMPDIR`.
+as root, for a runner whose user has no podman. Of the job's variables it then gets only `REGISTRY_AUTH_FILE`, `DEBUG` & the four with `EXT_` in front.
 
 ## How it works
 
