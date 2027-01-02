@@ -122,7 +122,7 @@ release-sums dir:
             echo "release-sums: that holds the sum $name had before it was signed: leave the RPMs out of it" >&2; exit 1
         fi
     done <<< "${SUMS:?}"
-    if [[ "${RELEASE_UNSIGNED:-}" != 1 && "${RELEASE_SIGN_TEST:-}" != 1 && "${names[*]}" == *.rpm* ]]; then "${just[@]}" rpm-verify "$PWD"; fi
+    if [[ "${RELEASE_UNSIGNED:-}" != 1 && "${RELEASE_SIGN_TEST:-}" != 1 && "${names[*]} " == *".rpm "* ]]; then "${just[@]}" rpm-verify "$PWD"; fi
     sha256sum -- "${names[@]}" > SHA256SUMS
     cat SHA256SUMS
 

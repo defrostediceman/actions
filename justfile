@@ -1568,6 +1568,9 @@ test-release-files:
     cp -r "$t/d" "$t/act"
     rm "$t/act/"*.sigstore.json
     ACT=true RELEASE_SIGN_TEST=1 GITHUB_OUTPUT='' "${keyless[@]}" release-sign "$t/act" > /dev/null || die "no test signing under act"
+    # a name with .rpm in the middle is no RPM, whose signature would be looked for
+    mkdir "$t/text" && echo changes > "$t/text/changelog.rpm.txt"
+    SUMS=$(cd "$t/text" && sha256sum -- *) shared release-sums "$t/text" > /dev/null
     cp -r "$t/d" "$t/two"
     echo garbage > "$t/two/zz-provenance.sigstore.json"
     refuses "not exactly a release's files" "${keyless[@]}" release-verify "$t/two"
