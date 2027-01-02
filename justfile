@@ -1026,12 +1026,20 @@ test-seal:
     }
     just _unsealed-image "$image"
     for k in a b; do
+    # the version is the one that was built, though publish isn't told of it
+    EXT_VERSION=2.0 ext build hello
+    touch "$dir/output/hello-$arch/tested"
+    ext publish hello
+    [[ $(skopeo inspect --raw --tls-verify=false "docker://$repo/hello:45-$arch" | jq -r '.annotations["org.opencontainers.image.version"]') == 2.0 ]] || fail "it isn't published as the version 2.0"
         openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/$k.key" -out "$dir/$k.crt" -days 1 -subj "/CN=seal test $k" 2> /dev/null
         openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$dir/pcr-$k.key" 2> /dev/null
         openssl pkey -in "$dir/pcr-$k.key" -pubout -out "$dir/pcr-$k.pub"
     done
     key=$(< "$dir/a.key") pcr=$(< "$dir/pcr-a.key")
     run=(just --justfile just/shared.just --working-directory .)
+    # which is also the BASE that a mkosi.build sees
+    built base "[[ \$BASE == $base ]]"
+    ext build base
     signed=(SECUREBOOT_KEY="$key" SECUREBOOT_CERT="$dir/a.crt" PCR_KEY="$pcr" PCR_PUBLIC_KEY="$dir/pcr-a.pub")
 
     mkdir "$dir/tmp"
