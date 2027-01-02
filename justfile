@@ -173,6 +173,29 @@ pins mode="check":
 
 repin: (pins "write")
 
+# Run in CI: a second checkout of all history in the same folder drops a tag that was deleted in between
+test-checkout-tags:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' EXIT
+    git init -q -b main "$t/repo"
+    git -C "$t/repo" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m "feat: one"
+    git -C "$t/repo" tag v1.0.0
+    git -C "$t/repo" tag v9.0.0
+    mkdir "$t/work"
+    checkout() {
+        env ACT= GITHUB_ACTIONS=true GITHUB_SERVER_URL="file://$t" GITHUB_REPOSITORY=repo GITHUB_WORKSPACE="$t/work" INPUT_REF=main \
+            INPUT_FETCH_DEPTH=0 INPUT_TOKEN=none INPUT_PERSIST_CREDENTIALS=false just --justfile just/shared.just checkout > /dev/null
+    }
+    checkout
+    git -C "$t/repo" tag -d v9.0.0 > /dev/null
+    checkout
+    [[ $(git -C "$t/work" tag) == v1.0.0 ]] || {
+        echo "test-checkout-tags: it has the tags" "$(git -C "$t/work" tag)" >&2; exit 1
+    }
+    echo "test-checkout-tags: ok"
+
 # Run in CI after ./checkout: the token is on disk only when kept, and then works.
 test-checkout persist:
     #!/usr/bin/env bash
