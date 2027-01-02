@@ -17,11 +17,14 @@ files() {
     local f found=false
     while IFS= read -r -d "" f; do
         f=${f#./} found=true
-        [[ -f "$f" && ! -L "$f" && "$f" =~ ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_+-]+)*$ ]] \
-            || { printf "release: %q is no plain file with a name GitHub keeps: letters, digits, _ + - & single dots\n" "$f" >&2; return 1; }
+        [[ -f "$f" && ! -L "$f" && "$f" =~ ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_+-]+)*$ ]] || {
+            printf "release: %q is no plain file with a name GitHub keeps: letters, digits, _ + - & single dots\n" "$f" >&2; return 1
+        }
         printf "%s\n" "$f"
     done < <(find . -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
-    [[ $found == true ]] || { echo "release: $PWD is empty" >&2; return 1; }
+    [[ $found == true ]] || {
+        echo "release: $PWD is empty" >&2; return 1
+    }
 }
 names() { sed "s/^[0-9a-f]* [ *]//" | LC_ALL=C sort; }
 give() {
@@ -31,7 +34,9 @@ give() {
     printf "sums<<END_OF_SUMS\n%s\nEND_OF_SUMS\n" "$sums" >> "${GITHUB_OUTPUT:-/dev/null}"
 }
 on_tag() {
-    [[ "${GITHUB_REF:-}" == refs/tags/* ]] || { echo "release: this run was started on ${GITHUB_REF:-nothing}, not on a tag" >&2; return 1; }
+    [[ "${GITHUB_REF:-}" == refs/tags/* ]] || {
+        echo "release: this run was started on ${GITHUB_REF:-nothing}, not on a tag" >&2; return 1
+    }
     tag=${GITHUB_REF#refs/tags/}
     "${just[@]}" release-check-tag "$tag"
 }
@@ -44,11 +49,13 @@ _github := '''
 unmoved() {
     local now
     now=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)
-    [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::release: $tag now names $now, not the $GITHUB_SHA that was built" >&2; return 1; }
+    [[ "$now" == "$GITHUB_SHA" ]] || {
+        echo "::error::release: $tag now names $now, not the $GITHUB_SHA that was built" >&2; return 1
+    }
 }
 releases() {
-    gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-        | jq -r --arg tag "$tag" ".[] | select(.tag_name == \$tag) | \"\(.id) \(.draft)\""
+    gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+        jq -r --arg tag "$tag" ".[] | select(.tag_name == \$tag) | \"\(.id) \(.draft)\""
 }
 '''
 
@@ -222,7 +229,7 @@ release-sign dir:
         PROVENANCE=$(realpath -e -- "$PROVENANCE")
     fi
     # exactly what SHA256SUMS lists: a signature in the public log cannot be taken back
-    GITHUB_OUTPUT= RELEASE_UNSIGNED=1 "${just[@]}" release-files "$dir"
+    GITHUB_OUTPUT='' RELEASE_UNSIGNED=1 "${just[@]}" release-files "$dir"
     cd -- "$dir"
     names=$(files)
     mapfile -t names <<< "$names"
@@ -268,7 +275,7 @@ release-verify dir:
     {{ _publish }}
     dir=$(realpath -e -- "$1")
     on_tag
-    GITHUB_OUTPUT= RELEASE_SIGN_TEST= RELEASE_UNSIGNED= "${just[@]}" release-files "$dir"
+    GITHUB_OUTPUT='' RELEASE_SIGN_TEST='' RELEASE_UNSIGNED='' "${just[@]}" release-files "$dir"
     cd -- "$dir"
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
@@ -327,6 +334,7 @@ release-files dir:
     # for sysupdate, when the caller has a key: signed by Sigstore as the rest
     if [[ -f SHA256SUMS.gpg ]]; then want+=$'\n'SHA256SUMS.gpg; fi
     if [[ "${RELEASE_UNSIGNED:-}" != 1 ]]; then
+        # shellcheck disable=SC2001 # at the end of each line
         want+=$'\n'$(sed 's/$/.sigstore.json/' <<< "$want")
         # one & no more, which a test has none of
         if [[ "${RELEASE_SIGN_TEST:-}" != 1 ]]; then
@@ -372,7 +380,7 @@ release-draft dir:
     {{ _github }}
     dir=$(realpath -e -- "$1")
     "${just[@]}" release-recheck "$dir"
-    GITHUB_OUTPUT= "${just[@]}" release-files "$dir"
+    GITHUB_OUTPUT='' "${just[@]}" release-files "$dir"
     if [[ "${ACT:-}" == true ]]; then
         echo "release-draft: under act: would draft these"; exit 0
     fi
@@ -494,4 +502,4 @@ release-dry-run dir:
     RELEASE_SIGN_TEST=1 "${just[@]}" release-sums "$work/release"
     RELEASE_SIGN_TEST=1 "${just[@]}" release-sums-sign "$work/release"
     RELEASE_SIGN_TEST=1 "${just[@]}" release-sign "$work/release"
-    echo "release-dry-run: $(ls "$work/release" | wc -l) files, signed as a release's would be but its provenance"
+    echo "release-dry-run: $(find "$work/release" -type f | wc -l) files, signed as a release's would be but its provenance"

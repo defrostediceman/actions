@@ -31,6 +31,7 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     command -v podman > /dev/null || {
         echo "act: needs podman" >&2; exit 2
     }
+    # shellcheck disable=SC2015 # all of it must hold
     [[ "$workflow" != /* && "$workflow" != *..* ]] && git ls-files --error-unmatch -- "$workflow" > /dev/null 2>&1 || {
         echo "act: no tracked workflow $workflow in this repository" >&2; exit 2
     }

@@ -2,6 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 busybox := "docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 shellcheck := "docker.io/koalaman/shellcheck:v0.11.0@sha256:b9389b73c8f26f710a7171cb7d8848a34a9c1e07a7865e727c9ec4ce99f9a83f"
+shfmt := "docker.io/mvdan/shfmt:v3.15.0@sha256:4c931dbe323812524e4ca7bd8d845eca0733067ad89123d518d2a4aa5c886a25"
 yq := "docker.io/mikefarah/yq:4.55.1@sha256:81391c62d49cfc1a6be02521edecf1ad096122868317d933d8e6b4fac43aa8e9"
 registry_image := shell(_pin, justfile_directory() / "Containerfile", "registry")
 actionlint := "docker.io/rhysd/actionlint:1.7.8@sha256:2e7e9ce013f9594aa06aaa5194070a6398bd07bd95f78d6ea3cb9bcee36ce90c"
@@ -12,7 +13,7 @@ import 'just/shared.just'
 default:
     @just --list
 
-ci: shellcheck shellcheck-mkosi actionlint action-just pins
+ci: shellcheck _recipes actionlint action-just pins
 
 # The actions' shell steps, as GitHub runs them
 shellcheck:
@@ -25,41 +26,53 @@ shellcheck:
     while IFS=$'\t' read -r file i; do
         jq -r --arg f "$file" --argjson i "$i" 'select(.file == $f) | .doc.runs.steps[$i].run' "$d/actions" > "$d/steps/${file%/action.yaml}-$i"
     done < <(jq -r '.file as $f | .doc.runs.steps | to_entries[] | select(.value.run) | "\($f)\t\(.key)"' "$d/actions")
-    # the shared recipes that are bash scripts, such as checkout
-    for r in $(just --justfile just/shared.just --summary); do
-        body=$(just --justfile just/shared.just --show "$r" | awk -v r="$r" 'go { sub(/^    /, ""); print } $1 ~ "^" r "[: ]" { go = 1 }')
-        if [[ $body == "#!/usr/bin/env bash"* && $body != *"{{{{"* ]]; then
-            printf '%s\n' "$body" > "$d/steps/recipe-$r"
-        fi
-    done
     cd "$d/steps"
     podman run --rm -v "$d/steps:/src:ro,z" -w /src {{ shellcheck }} --shell=bash -- *
 
-# mkosi's scripts, & the shell of mkosi/justfile: as just fills it in, & apart from that what runs in a container. Add new recipes here
-shellcheck-mkosi:
+# Find mistakes in the shell inside every recipe, in what a recipe runs in a container, between << 'EOF' & EOF, & in mkosi's
+# script: shellcheck, shfmt & actionlint don't look there by themselves. Text that is no shell must end in another word than EOF
+[private]
+_recipes:
     #!/usr/bin/env bash
     set -euo pipefail
-    just --justfile mkosi/justfile --fmt --check
     d=$(mktemp -d)
     trap 'rm -rf -- "$d"' EXIT
-    cp mkosi/after-build mkosi/checks mkosi/mkosi.postinst "$d"
-    for r in "build x" "test x" "publish x" "each x" "show x" keygen "sign x" "_config x"; do
-        f=$d/${r%% *}
-        # shellcheck disable=SC2086 # a recipe & its argument
-        just --justfile mkosi/justfile --dry-run $r > "$f" 2>&1 || {
-            cat "$f" >&2; exit 1
-        }
-        awk "/<< 'EOF'/ { f = 1; next } /^EOF\$/ { f = 0 } f" "$f" > "$f-inside"
-        [[ -s "$f-inside" ]] || rm "$f-inside"
+    mkdir "$d/scripts" "$d/lines"
+    cp mkosi/mkosi.postinst "$d/scripts"
+    files=$(git ls-files '*justfile')
+    for file in $files; do
+        just --justfile "$file" --fmt --check
+        just --justfile "$file" --dump --dump-format json > "$d/dump"
+        # a {{{{ variable }} becomes what it is, any other {{{{ }} a word
+        names=$(jq -r '.assignments | keys[]' "$d/dump") values='{}'
+        for name in $names; do
+            value=$(just --justfile "$file" --evaluate "$name")
+            values=$(jq -c --arg name "$name" --arg value "$value" '.[$name] = $value' <<< "$values")
+        done
+        dir=$(dirname "$file")
+        mkdir -p "$d/scripts/$dir" "$d/lines/$dir"
+        # a recipe is a script, or else lines that just runs one by one, where @ & - in front are just's own
+        paths=$(jq -er --arg dir "$dir" '.. | objects | select(.namepath and .body != [])
+            | "\(if .shebang then "scripts" else "lines" end)/\($dir)/\(.namepath)"' "$d/dump")
+        for path in $paths; do
+            jq -r --arg name "${path##*/}" --argjson values "$values" '.. | objects | select(.namepath == $name) | .shebang as $script
+                | [.body[] | map(strings // (.[0] | arrays | select(.[0] == "variable") | $values[.[1]]) // "just_value") | join("")
+                    | if $script then . else sub("^[@-]+"; "") end]
+                | if $script and (.[0] | startswith("#!") | not) then "#!/bin/bash -e", .[] else .[] end' "$d/dump" > "$d/$path"
+            inside=$(awk "/<< ['\"]EOF/ { f = 1; next } /^EOF\$/ { f = 0 } f" "$d/$path")
+            [[ -z $inside ]] || printf '#!/bin/bash -e\n%s\n' "$inside" > "$d/$path-inside"
+        done
     done
-    # no mistakes here: settings come from eval (2154), a failed cd stops the shell (2164), & just has filled in values, so
-    # some comparisons & loops look constant (2050, 2194, 2043)
-    podman run --rm --network=none -v "$d:/src:ro,z" -w /src {{ shellcheck }} --shell=bash --severity=info \
-        --exclude=SC2154,SC2164,SC2050,SC2194,SC2043 -- $(ls "$d")
+    cd "$d"
+    mapfile -t scripts < <(find scripts -type f) && mapfile -t lines < <(find lines -type f)
+    podman run --rm --network=none -v "$d:/src:ro,z" -w /src {{ shellcheck }} --shell=bash -- "${scripts[@]}" "${lines[@]}"
+    podman run --rm --network=none -v "$d:/src:ro,z" -w /src {{ shfmt }} -d -ln bash -i 4 -ci -sr -- "${scripts[@]}"
+    echo "_recipes: ${#scripts[@]} scripts & ${#lines[@]} recipes of plain lines ok"
 
 # Each action here installs just with setup-just's step, word for word, first, & runs no other just
 action-just:
     #!/usr/bin/env bash
+    # shellcheck disable=SC2016 # $RUNNER_TEMP in the message stays as it is
     set -euo pipefail
     actions=$(just _actions)
     jq -se '[.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps | length] == [1]' <<< "$actions" > /dev/null || {
@@ -80,7 +93,7 @@ action-just:
 # Each action.yaml as a line of JSON, {file, doc}
 [private]
 _actions:
-    @podman run --rm --network=none -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ yq }} -o=json -I=0 '{"file": filename, "doc": .}' */action.yaml
+    @podman run --rm --network=none -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ yq }} -o=json -I=0 '{"file": filename, "doc": .}' -- */action.yaml
 
 actionlint:
     podman run --rm -v "{{ justfile_directory() }}:/src:ro,z" -w /src {{ actionlint }}
@@ -159,15 +172,16 @@ repin: (pins "write")
 test-checkout persist:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ "{{ persist }}" == true ]]; then
+    persist={{ quote(persist) }}
+    if [[ "$persist" == true ]]; then
         git config --local --get-regexp extraheader > /dev/null
         git ls-remote -q origin HEAD > /dev/null
-    else
-        ! git config --local --get-regexp extraheader
+    elif git config --local --get-regexp extraheader; then
+        echo "checkout: it left the token on the disk" >&2; exit 1
     fi
     [[ -z "$(git status --porcelain --ignored)" ]]
     git rev-parse --verify -q origin/main > /dev/null
-    echo "checkout ok (persist={{ persist }})"
+    echo "checkout ok (persist=$persist)"
 
 # Run in CI before ./free-space: notes how much room there is, & that it leaves a runner of our own alone
 test-free-space-before:
@@ -193,7 +207,7 @@ test-podman-before:
     #!/usr/bin/env bash
     set -euo pipefail
     [[ ! -e /usr/local/bin/podman ]]
-    for i in 1 2 3; do
+    for _ in 1 2 3; do
         podman run --rm {{ busybox }} true
         sudo podman run --rm {{ busybox }} true
     done
@@ -232,7 +246,7 @@ test-podman major=`sed -n 's/^    default: "\(.*\)"$/\1/p' setup-podman/action.y
         podman run --rm --network=none {{ busybox }} true || die "rootless: not after root's podman"
         sudo curl -fsS --unix-socket /run/podman/podman.sock http://d/v5.0.0/libpod/version | grep -qF "\"$version\"" || die "the socket is another podman's"
         # each container's cleanup ends, which a lock of the older podman's would stop
-        for try in {1..20}; do
+        for _ in {1..20}; do
             pgrep -f 'podman.* container cleanup' > /dev/null || break
             sleep 0.5
         done
@@ -263,7 +277,7 @@ test-lint:
     TITLE="fixup! feat: x" rejects "a fixup title"
     TITLE="Merge branch x into y" rejects "a merge title"
     FROM=$(git rev-list --max-parents=0 HEAD) TO=HEAD lint
-    FROM= TITLE= rejects "neither a title nor a range"
+    FROM='' TITLE='' rejects "neither a title nor a range"
     FROM=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef rejects "a FROM that is no commit"
     FROM=--all rejects "a FROM that is an option"
     FROM=0000000000000000000000000000000000000000 TO=HEAD lint
@@ -381,6 +395,7 @@ test-rpm-sign:
 # refuses what would not merge
 test-sysext:
     #!/usr/bin/env bash
+    # shellcheck disable=SC2016 # what runs in the container, which fills it in
     set -euo pipefail
     dir=$(mktemp -d)
     trap 'rm -rf -- "$dir"' EXIT
@@ -553,6 +568,7 @@ test-sysext-merge image:
     sudo install -D -m 0644 "{{ image }}" "$target"
     trap 'sudo systemd-sysext unmerge || true; sudo rm -f "$target"' EXIT
     systemctl --version | head -n 1
+    # shellcheck disable=SC2024 # the log is this user's
     if ! sudo SYSTEMD_LOG_LEVEL=debug timeout 120 systemd-sysext refresh > /tmp/ext-merge.log 2>&1; then
         tail -n 60 /tmp/ext-merge.log >&2
         echo "test-ext-merge: the refresh failed or hung" >&2; exit 1
@@ -836,6 +852,7 @@ test-ext:
 # registry here & fetched as a machine does. Then what must be refused. It asks for root, to merge them in a container
 test-mkosi:
     #!/usr/bin/env bash
+    # shellcheck disable=SC2016 # what an extension's own scripts hold, which they fill in
     set -euo pipefail
     dir=$(mktemp -d) registry=mkosi-test-registry-$$ base=localhost/mkosi-test-base:$$
     trap 'podman rm -f "$registry" > /dev/null 2>&1 || true; podman rmi -f "$base" > /dev/null 2>&1 || true; rm -rf -- "$dir"' EXIT
@@ -1142,6 +1159,7 @@ test-ext-merge image cert:
     target=/run/extensions/$(basename "{{ image }}") trusted=/run/verity.d/ext-test.crt
     sudo install -D -m 0644 "{{ image }}" "$target"
     trap 'sudo systemd-sysext unmerge || true; sudo rm -f "$target" "$trusted"' EXIT
+    # shellcheck disable=SC2024 # the log is this user's
     refresh() { sudo SYSTEMD_LOG_LEVEL=debug timeout 120 systemd-sysext refresh > /tmp/ext-merge.log 2>&1; }
     sudo install -D -m 0644 "{{ cert }}" "$trusted"
     refresh || {
@@ -1412,6 +1430,7 @@ test-release-files:
     fresh
     mkdir "$t/d/sub"
     refuses "no plain file" shared release-hash "$t/d"
+    # shellcheck disable=SC2016 # it is a name
     for name in "a b" "-rf" $'a\nb' '$(id)' .hidden 'a~b' a..b a. a:b 'a#b'; do
         fresh
         touch -- "$t/d/$name"
@@ -1464,7 +1483,7 @@ test-release-files:
     unsigned > /dev/null
     touch "$t/d/more"
     refuses "not exactly a release's files" "${test[@]}" release-sign "$t/d"
-    is "signed" "$(cd "$t/d" && ls | grep -c sigstore || true)" 0
+    is "signed" "$(find "$t/d" -name '*sigstore*' | wc -l)" 0
 
     # signed as in a release, by a stand-in for podman that keeps what cosign is asked
     mkdir "$t/cosign"
@@ -1799,12 +1818,13 @@ test-release-sums-sign:
     refuses "there already" env RELEASE_SIGN_TEST=1 just --justfile just/shared.just release-sums-sign "$t/d"
     # a release's files are exactly these, SHA256SUMS.gpg signed as the rest
     refuses "not exactly a release's files" env RELEASE_SIGN_TEST=1 GITHUB_OUTPUT= just --justfile just/shared.just release-files "$t/d"
-    RELEASE_UNSIGNED=1 GITHUB_OUTPUT= just --justfile just/shared.just release-files "$t/d" > /dev/null
+    RELEASE_UNSIGNED=1 GITHUB_OUTPUT='' just --justfile just/shared.just release-files "$t/d" > /dev/null
     echo "test-release-sums-sign: ok"
 
 # Run in CI: the release workflow keeps what makes it safe, which no run of it before a release would show
 test-release-workflow:
     #!/usr/bin/env bash
+    # shellcheck disable=SC2016 # jq's variables, & GitHub's in what it looks for
     set -euo pipefail
     json() { podman run --rm -i --network=none {{ yq }} -o=json . < "$1"; }
     release=$(json .github/workflows/release.yaml) promote=$(json .github/workflows/promote.yaml) step=$(json release-step/action.yaml)
@@ -1887,15 +1907,19 @@ test-act:
     git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m "ci: test"
     git update-ref refs/remotes/origin/main HEAD
     git remote add origin https://github.com/o/r
-    run() { {{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$PWD" act > "$t/log" 2>&1 || {
-        cat "$t/log" >&2; exit 1
-    }; }
-    gives() { grep -qF "a step has ACTIONS=<$1>" "$t/log" || {
-        echo "test-act: a step was not given ACTIONS=<$1>:" >&2
-        cat "$t/log" >&2; exit 1
-    }; }
+    run() {
+        {{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$PWD" act > "$t/log" 2>&1 || {
+            cat "$t/log" >&2; exit 1
+        }
+    }
+    gives() {
+        grep -qF "a step has ACTIONS=<$1>" "$t/log" || {
+            echo "test-act: a step was not given ACTIONS=<$1>:" >&2
+            cat "$t/log" >&2; exit 1
+        }
+    }
     ACTIONS={{ quote(justfile_directory()) }} run
     gives {{ quote(justfile_directory()) }}
-    ACTIONS= run
+    ACTIONS='' run
     gives ""
     echo "test-act: ok"

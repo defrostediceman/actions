@@ -10,6 +10,7 @@ chunk:
     #!/usr/bin/env bash
     set -euo pipefail
     built=${IMAGE:?the local image to split}
+    # shellcheck disable=SC2206 # a list of words
     args=(--security-opt label=disable ${PODMAN_ARGS:-})
     work=$(mktemp -d "${TMPDIR:-/var/tmp}/chunk.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT
@@ -69,6 +70,7 @@ seal:
     pair SECUREBOOT_KEY SECUREBOOT_CERT
     pair PCR_KEY PCR_PUBLIC_KEY
     # NOW, as podman does not see that a key changed, & would take the UKI it made with the last one
+    # shellcheck disable=SC2086 # a list of words
     podman build --pull=never --security-opt label=disable ${PODMAN_ARGS:-} ${secrets[@]+"${secrets[@]}"} --build-arg "IMAGE=$IMAGE" --build-arg "NOW=$(date +%s)" \
         --build-arg "ALLOW_MISSING_VERITY=${ALLOW_MISSING_VERITY:-}" --build-arg "UKIFY_ARGS=${UKIFY_ARGS:-}" --iidfile "$work/id" "{{ source_directory() }}/../seal"
     env TOOLS="$IMAGE" IMAGE="$(< "$work/id")" "{{ just_executable() }}" --justfile "{{ justfile() }}" --working-directory . seal-check
@@ -82,6 +84,7 @@ seal-check:
     #!/usr/bin/env bash
     set -euo pipefail
     : "${IMAGE:?the local image to check}"
+    # shellcheck disable=SC2206 # a list of words
     args=(--security-opt label=disable ${PODMAN_ARGS:-})
     tools=$(podman build -q --pull=never "${args[@]}" --target tools --build-arg "IMAGE=${TOOLS:-$IMAGE}" "{{ source_directory() }}/../seal")
     [[ -z ${SECUREBOOT_CERT:-} ]] || args+=(-v "$(realpath "$SECUREBOOT_CERT"):/cert.pem:ro")

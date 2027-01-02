@@ -7,7 +7,7 @@ whole() {
     local shallow history
     shallow=$(git rev-parse --git-path shallow)
     history=$(git rev-list "$1")
-    if [[ -s "$shallow" ]] && grep -qxFf "$shallow" <<<"$history"; then
+    if [[ -s "$shallow" ]] && grep -qxFf "$shallow" <<< "$history"; then
         echo "release: the history is cut off: check out with fetch-depth 0" >&2; return 1
     fi
 }

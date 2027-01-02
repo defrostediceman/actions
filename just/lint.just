@@ -27,6 +27,7 @@ lint:
     if [[ "$FROM" =~ ^0+$ ]]; then
         range=("$to")
     else
+        # shellcheck disable=SC2015 # both must hold
         [[ "$FROM" =~ ^[0-9A-Za-z][0-9A-Za-z._/~^-]*$ ]] && from=$(git rev-parse --verify -q "$FROM^{commit}") || {
             echo "lint: no commit $FROM: a range needs the whole history, as fetch-depth 0 gives" >&2; exit 1
         }

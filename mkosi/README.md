@@ -8,9 +8,9 @@ You need `podman`, 5 or later, & `just`, 1.59 or later, on an x86-64 or arm64 co
 
 | File here | |
 |---|---|
-| [justfile](justfile) | the commands |
+| [justfile](justfile) | the commands. `_after-build` & `_checks` at its end are two scripts that mkosi runs: on what a `mkosi.build` made, & last on all files. They refuse what an extension mustn't do |
 | [mkosi.conf](mkosi.conf) | the settings that all extensions share |
-| [after-build](after-build), [mkosi.postinst](mkosi.postinst), [checks](checks) | three scripts that mkosi runs, in this order: on what a `mkosi.build` made, on the packages, & on all of it. They refuse what an extension mustn't do |
+| [mkosi.postinst](mkosi.postinst) | a script that mkosi finds by this name & runs between those two, on the packages |
 | [mkosi.sandbox](mkosi.sandbox) | settings for dnf |
 | [Containerfile](Containerfile) | the image that mkosi runs in |
 | [action.yaml](action.yaml) | the commands as a GitHub action |
@@ -167,7 +167,7 @@ steps:
 
 `each` does the commands that follow for every extension, goes on if one fails, & says at the end which did. `output/` has what was
 built: hand that to the job that runs `each publish`. For another architecture, use a runner that has it. `root: true` runs it all
-as root, for a runner whose user has no podman.
+as root, for a runner whose user has no podman. Of the job's variables it then gets only `EXT_…`, `DEBUG`, `REGISTRY_AUTH_FILE` & `TMPDIR`.
 
 ## How it works
 
@@ -176,11 +176,11 @@ extension's own. The package manager adds the packages to a copy of BASE, & mkos
 them with systemd-repart: a partition with the files (erofs), & one with their hashes (dm-verity). `sign` adds a third, with the
 signature. It is apart from `build`, so that no key is near while packages are installed.
 
-mkosi leaves some things that an extension needs otherwise, & [checks](checks) puts them right. Each has a comment there.
+mkosi leaves some things that an extension needs otherwise, & `_checks` in the [justfile](justfile) puts them right. Each has a comment there.
 
 ## Change this folder
 
 1. Clone it, & try your change in your own repository: `ACTIONS=~/actions just ext build hello`. The path must be a full one.
-2. In the clone: `just shellcheck-mkosi`, some seconds, & `just test-mkosi`, about 8 minutes. That builds the example & tries all that must be
+2. In the clone: `just ci`, which looks for mistakes, some seconds, & `just test-mkosi`, about 8 minutes. That builds the example & tries all that must be
    refused. It asks for your password.
 3. Once it is on `main`, put its commit in your workflow, wherever that names `actions/mkosi`.
