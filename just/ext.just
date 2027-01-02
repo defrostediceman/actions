@@ -60,8 +60,8 @@ ext-build out:
     file=${EXT_FILE:-$name-$version${arch:+-$arch}.raw}
     [[ $file =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*\.raw$ ]] || fail "EXT_FILE must be letters, digits, '.', '_', '+', '~' or '-', ending .raw: '$file'"
     set -f
-    read -ra packages <<< "${EXT_PACKAGES:-}"
-    read -ra given <<< "${EXT_RPMS:-}"
+    read -rd '' -a packages <<< "${EXT_PACKAGES:-}" || true
+    read -rd '' -a given <<< "${EXT_RPMS:-}" || true
     set +f
     for p in "${packages[@]}"; do
         [[ $p =~ ^[A-Za-z0-9@][A-Za-z0-9@._+:/*()-]*$ ]] || fail "EXT_PACKAGES: '$p' is no package name"
@@ -441,7 +441,7 @@ ext-publish image:
     [[ $repo =~ ^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$ ]] || fail "EXT_REPOSITORY is no repository, such as ghcr.io/OWNER/NAME: '$repo'"
     [[ $tls =~ ^(true|false)$ ]] || fail "EXT_TLS_VERIFY is true or false, not '$tls'"
     [[ $tls == true || $repo =~ ^(localhost|127\.0\.0\.1)(:[0-9]+)?/ ]] || fail "EXT_TLS_VERIFY=false is for a registry on localhost only"
-    read -ra tags <<< "${EXT_TAGS:-}"
+    read -rd '' -a tags <<< "${EXT_TAGS:-}" || true
     ((${#tags[@]})) || fail "EXT_TAGS, the tags to move to the image, is not set"
     for t in "${tags[@]}"; do
         [[ $t =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ && $t != staged ]] || fail "EXT_TAGS: '$t' is no tag of its own"

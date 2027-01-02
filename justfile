@@ -578,7 +578,7 @@ test-sysext:
     mkdir -p "$dir/dup/a" "$dir/dup/b"
     cp "$dir/rpms/"*.rpm "$dir/dup/a/"
     cp "$dir/rpms/"*.rpm "$dir/dup/b/"
-    refuses "two RPMs named" SYSEXT_RPMS="$dir/dup/a $dir/dup/b"
+    refuses "two RPMs named" SYSEXT_RPMS="$dir/dup/a"$'\n'"$dir/dup/b"
     echo "test-sysext: ok"
 
 # GitHub's runners only: merges the image the sysext action built into this host's /usr, runs its
@@ -741,7 +741,7 @@ test-ext:
     refuses "both the tree & the packages ship: /usr/bin/tree" build EXT_NAME=bad EXT_ARCH="$native" EXT_PACKAGES=tree EXT_TREE="$dir/both"
     refuses "packages go in a sysext" build EXT_KIND=confext EXT_NAME=bad EXT_PACKAGES=tree
     refuses "set EXT_ARCH=$native" build EXT_NAME=bad EXT_ARCH="$other" EXT_PACKAGES=tree
-    refuses "is no package name" build EXT_NAME=bad EXT_ARCH="$native" EXT_PACKAGES='tree;id'
+    refuses "is no package name" build EXT_NAME=bad EXT_ARCH="$native" EXT_PACKAGES=$'tree\ntree;id'
     refuses "EXT_KIND is sysext or confext" build EXT_KIND=portable EXT_NAME=bad EXT_TREE="$dir/sx"
     refuses "EXT_NAME must be" build EXT_NAME=../x EXT_TREE="$dir/sx"
     refuses "EXT_FILE must be" build EXT_NAME=x EXT_FILE=x.img EXT_TREE="$dir/sx"
@@ -843,7 +843,7 @@ test-ext:
         curl -fs "http://localhost:$port/v2/" > /dev/null && break
         sleep 1
     done
-    out=$(publish EXT_PUBLISH_TEST=1 EXT_TAGS="1.0 latest" GITHUB_OUTPUT="$dir/gh-out")
+    out=$(publish EXT_PUBLISH_TEST=1 EXT_TAGS=$'1.0\nlatest' GITHUB_OUTPUT="$dir/gh-out")
     echo "$out"
     pub=$(sed -n 's/^pub=//p' "$dir/gh-out") digest=$(sed -n 's/^digest=//p' "$dir/gh-out")
     refuses "is not signed: run ext-sign first" publish "$dir/out/ext-conf-unsigned.raw" EXT_PUBLISH_TEST=1 EXT_TAGS=x
