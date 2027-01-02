@@ -10,6 +10,7 @@ chunk:
     #!/usr/bin/env bash
     set -euo pipefail
     built=${IMAGE:?the local image to split}
+    # shellcheck disable=SC2206 # a list of words
     args=(--security-opt label=disable ${PODMAN_ARGS:-})
     work=$(mktemp -d "${TMPDIR:-/var/tmp}/chunk.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT
@@ -32,9 +33,13 @@ chunk:
     new=$(podman load -qi "$work/image.tar")
     new=${new##* }
     show "$new" > "$work/after"
-    diff "$work/before" "$work/after" >&2 || { echo "chunk: more than times changed in $built, above" >&2; exit 1; }
+    diff "$work/before" "$work/after" >&2 || {
+        echo "chunk: more than times changed in $built, above" >&2; exit 1
+    }
     layers=$(podman image inspect "$new" | jq '.[0].RootFS.Layers | length')
-    (( layers >= ${MIN_LAYERS:-64} )) || { echo "chunk: only $layers layers of $built" >&2; exit 1; }
+    ((layers >= ${MIN_LAYERS:-64})) || {
+        echo "chunk: only $layers layers of $built" >&2; exit 1
+    }
     # systemd does its work after an update, such as ldconfig, only if /usr is newer than before
     printf '%s\n' "FROM $new" "RUN touch /usr" | podman build "${args[@]}" --no-cache -q -t "$built" - > /dev/null
     echo "chunk: $built has $layers layers & one with the time of /usr"
@@ -55,7 +60,9 @@ seal:
     # its two halves: pair KEY FILE, both the names of variables
     pair() {
         [[ -n ${!1:-}${!2:-} ]] || return 0
-        [[ -n ${!1:-} && -n ${!2:-} ]] || { echo "seal: $1 & $2 go together" >&2; exit 1; }
+        [[ -n ${!1:-} && -n ${!2:-} ]] || {
+            echo "seal: $1 & $2 go together" >&2; exit 1
+        }
         # a file that this deletes: podman leaves one behind for a secret that is a variable. With no type it would take the variable $2
         (umask 077 && printf '%s\n' "${!1}" > "$work/$1")
         secrets+=(--secret "id=$1,type=file,src=$work/$1" --secret "id=$2,type=file,src=${!2}")
@@ -63,6 +70,7 @@ seal:
     pair SECUREBOOT_KEY SECUREBOOT_CERT
     pair PCR_KEY PCR_PUBLIC_KEY
     # NOW, as podman does not see that a key changed, & would take the UKI it made with the last one
+    # shellcheck disable=SC2086 # a list of words
     podman build --pull=never --security-opt label=disable ${PODMAN_ARGS:-} ${secrets[@]+"${secrets[@]}"} --build-arg "IMAGE=$IMAGE" --build-arg "NOW=$(date +%s)" \
         --build-arg "ALLOW_MISSING_VERITY=${ALLOW_MISSING_VERITY:-}" --build-arg "UKIFY_ARGS=${UKIFY_ARGS:-}" --iidfile "$work/id" "{{ source_directory() }}/../seal"
     env TOOLS="$IMAGE" IMAGE="$(< "$work/id")" "{{ just_executable() }}" --justfile "{{ justfile() }}" --working-directory . seal-check
@@ -76,6 +84,7 @@ seal-check:
     #!/usr/bin/env bash
     set -euo pipefail
     : "${IMAGE:?the local image to check}"
+    # shellcheck disable=SC2206 # a list of words
     args=(--security-opt label=disable ${PODMAN_ARGS:-})
     tools=$(podman build -q --pull=never "${args[@]}" --target tools --build-arg "IMAGE=${TOOLS:-$IMAGE}" "{{ source_directory() }}/../seal")
     [[ -z ${SECUREBOOT_CERT:-} ]] || args+=(-v "$(realpath "$SECUREBOOT_CERT"):/cert.pem:ro")

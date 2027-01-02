@@ -15,27 +15,44 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     case $job in
         all) select=() ;;
         list) select=(--list) ;;
-        *) [[ "$job" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || { echo "act: no job named $job" >&2; exit 2; }
-           select=(-j "$job") ;;
+        *)
+            [[ "$job" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || {
+                echo "act: no job named $job" >&2; exit 2
+            }
+            select=(-j "$job")
+            ;;
     esac
-    [[ "$event" =~ ^(pull_request|push)$ ]] || { echo "act: event is pull_request or push" >&2; exit 2; }
-    [[ "$(uname -s)" == Linux ]] || { echo "act: needs a Linux host" >&2; exit 2; }
-    command -v podman >/dev/null || { echo "act: needs podman" >&2; exit 2; }
-    [[ "$workflow" != /* && "$workflow" != *..* ]] && git ls-files --error-unmatch -- "$workflow" >/dev/null 2>&1 \
-        || { echo "act: no tracked workflow $workflow in this repository" >&2; exit 2; }
+    [[ "$event" =~ ^(pull_request|push)$ ]] || {
+        echo "act: event is pull_request or push" >&2; exit 2
+    }
+    [[ "$(uname -s)" == Linux ]] || {
+        echo "act: needs a Linux host" >&2; exit 2
+    }
+    command -v podman > /dev/null || {
+        echo "act: needs podman" >&2; exit 2
+    }
+    # shellcheck disable=SC2015 # all of it must hold
+    [[ "$workflow" != /* && "$workflow" != *..* ]] && git ls-files --error-unmatch -- "$workflow" > /dev/null 2>&1 || {
+        echo "act: no tracked workflow $workflow in this repository" >&2; exit 2
+    }
     actions=
     if [[ -n "${ACTIONS:-}" ]]; then
-        actions=$(realpath -e -- "$ACTIONS") && [[ -f "$actions/just/act.just" ]] \
-            || { echo "act: ACTIONS=$ACTIONS is no copy of defrostediceman/actions" >&2; exit 2; }
+        actions=$(realpath -e -- "$ACTIONS") && [[ -f "$actions/just/act.just" ]] || {
+            echo "act: ACTIONS=$ACTIONS is no copy of defrostediceman/actions" >&2; exit 2
+        }
     fi
     head=$(git rev-parse --verify HEAD)
-    base=$(git rev-parse --verify -q 'origin/main^{commit}') || { echo "act: fetch origin/main first" >&2; exit 2; }
+    base=$(git rev-parse --verify -q 'origin/main^{commit}') || {
+        echo "act: fetch origin/main first" >&2; exit 2
+    }
 
     # the pinned act, hash-checked, kept outside the repository
     case $(uname -m) in
         x86_64) arch=x86_64 sum=244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd ;;
-        aarch64|arm64) arch=arm64 sum=e7544abd0d74a06fd63a158a45c0f935c54a3f8759bf4c615034b1eb66d3a950 ;;
-        *) echo "act: no act for $(uname -m)" >&2; exit 2 ;;
+        aarch64 | arm64) arch=arm64 sum=e7544abd0d74a06fd63a158a45c0f935c54a3f8759bf4c615034b1eb66d3a950 ;;
+        *)
+            echo "act: no act for $(uname -m)" >&2; exit 2
+            ;;
     esac
     cache=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions
     act=$cache/act-{{ act_version }}-$arch
@@ -54,7 +71,9 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
 
     git clone -q --no-hardlinks . "$work/repo"
     # act takes the repository's name from origin
-    origin=$(git remote get-url origin 2>/dev/null) || { echo "act: needs an origin remote, as on GitHub" >&2; exit 2; }
+    origin=$(git remote get-url origin 2> /dev/null) || {
+        echo "act: needs an origin remote, as on GitHub" >&2; exit 2
+    }
     git -C "$work/repo" remote set-url origin "$origin"
     # origin's branches as this repository last fetched them, not its local branches, which the clone
     # took for origin's
@@ -64,8 +83,8 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     # there are many, .git/refs is an empty directory it leaves out, & git then finds no repository.
     # One loose ref keeps it
     git -C "$work/repo" update-ref refs/act/source HEAD
-    git diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$head" \
-        | git -C "$work/repo" apply --index --allow-empty --whitespace=nowarn
+    git diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$head" |
+        git -C "$work/repo" apply --index --allow-empty --whitespace=nowarn
     if [[ "$event" == pull_request ]]; then
         printf '{"pull_request":{"title":"%s","base":{"ref":"main","sha":"%s"},"head":{"ref":"local","sha":"%s"}}}\n' \
             "$(git log -1 --format=%s "$head" | tr -d '\000-\037' | sed 's/[\\"]/\\&/g')" "$base" "$head" > "$work/event.json"
@@ -86,13 +105,15 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
     # a port each, from below the range the kernel hands out
     for _ in {1..50}; do
         port=$((20000 + RANDOM % 12000))
-        (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break
+        (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null || break
         port=
     done
-    [[ -n "$port" ]] || { echo "act: found no free port for its artifact server" >&2; exit 1; }
+    [[ -n "$port" ]] || {
+        echo "act: found no free port for its artifact server" >&2; exit 1
+    }
     # the shared actions as they are in a local copy, not on GitHub: ACTIONS, or this clone when it
     # is the actions repository itself
-    if [[ -z "$actions" && "$(git remote get-url origin 2>/dev/null)" =~ github\.com[:/]defrostediceman/actions(\.git)?$ ]]; then
+    if [[ -z "$actions" && "$(git remote get-url origin 2> /dev/null)" =~ github\.com[:/]defrostediceman/actions(\.git)?$ ]]; then
         actions=$work/repo
     fi
     # & for a step's own recipes, which fetch the shared ones unless ACTIONS names a copy
@@ -107,4 +128,4 @@ act job="all" workflow=".github/workflows/ci.yaml" event="pull_request":
         -P ubuntu-24.04=-self-hosted -P ubuntu-24.04-arm=-self-hosted -P ubuntu-latest=-self-hosted \
         --concurrent-jobs 1 --strict --no-cache-server --container-daemon-socket - \
         --artifact-server-path "$work/artifacts" --artifact-server-port "$port" --env ACT_SOURCE="$work/repo" "${local[@]}" \
-        --env-file /dev/null --var-file /dev/null --secret-file /dev/null </dev/null
+        --env-file /dev/null --var-file /dev/null --secret-file /dev/null < /dev/null

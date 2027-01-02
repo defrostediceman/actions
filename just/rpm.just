@@ -14,9 +14,13 @@ rpm-build spec version dir:
     #!/usr/bin/env bash
     set -euo pipefail
     spec=$(realpath -e -- "$1") version=$2 dir=$(realpath -e -- "$3")
-    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "rpm-build: not a version: '$version'" >&2; exit 1; }
-    epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || true)}
-    [[ -n $epoch ]] || { echo "rpm-build: set SOURCE_DATE_EPOCH: there is no commit to take the time from" >&2; exit 1; }
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+        echo "rpm-build: not a version: '$version'" >&2; exit 1
+    }
+    epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2> /dev/null || true)}
+    [[ -n $epoch ]] || {
+        echo "rpm-build: set SOURCE_DATE_EPOCH: there is no commit to take the time from" >&2; exit 1
+    }
     image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image rpm)
     # label=disable, not :z, which would relabel the caller's files
     podman run --rm --network=none --security-opt label=disable -e SOURCE_DATE_EPOCH="$epoch" -e VERSION="$version" \
@@ -43,7 +47,9 @@ rpm-sign dir:
     dir=$(realpath -e -- "$1")
     shopt -s nullglob
     rpms=("$dir"/*.rpm)
-    (( ${#rpms[@]} )) || { echo "rpm-sign: no RPMs in $1" >&2; exit 1; }
+    ((${#rpms[@]})) || {
+        echo "rpm-sign: no RPMs in $1" >&2; exit 1
+    }
     keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"' EXIT
     test=false
@@ -55,7 +61,9 @@ rpm-sign dir:
         echo "rpm-sign: signing with a key made for the run: these RPMs verify with no published key" >&2
         test=true
     else
-        [[ -n "${RPM_SIGNING_KEY:-}" ]] || { echo "rpm-sign: RPM_SIGNING_KEY is not set" >&2; exit 1; }
+        [[ -n "${RPM_SIGNING_KEY:-}" ]] || {
+            echo "rpm-sign: RPM_SIGNING_KEY is not set" >&2; exit 1
+        }
         (umask 077 && printf '%s\n' "$RPM_SIGNING_KEY" > "$keys/private")
         cp -- "{{ rpm_key }}" "$keys/public"
     fi

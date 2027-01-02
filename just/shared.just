@@ -28,10 +28,10 @@ _tools-image stage:
         context=$(mktemp -d)
         trap 'rm -rf -- "$context"' EXIT
         # not dated by a caller, or it would count as an old one below
-        env -u SOURCE_DATE_EPOCH podman build -q --target {{ stage }} -t "$image" -f "{{ containerfile }}" "$context" >/dev/null
+        env -u SOURCE_DATE_EPOCH podman build -q --target {{ stage }} -t "$image" -f "{{ containerfile }}" "$context" > /dev/null
         # the images of older versions of Containerfile, unless another run may be using one: only
         # after a week, & without -f, which would take its containers too
-        podman images --format '{{{{.Repository}}:{{{{.Tag}}' --filter "reference=$repo" --filter until=168h | grep -vxF "$image" \
-            | xargs -rn1 podman rmi >/dev/null 2>&1 || true
+        podman images --format '{{{{.Repository}}:{{{{.Tag}}' --filter "reference=$repo" --filter until=168h | grep -vxF "$image" |
+            xargs -rn1 podman rmi > /dev/null 2>&1 || true
     fi
     printf '%s\n' "$image"

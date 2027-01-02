@@ -24,9 +24,9 @@ Each workflow uses these to start, then runs `just` recipes.
 Each action first installs the `just` that `setup-just` does, with the same step, unless the job has that one already,
 and it then stays first on the PATH for the later steps. Each but `setup-just` & `mkosi`, which has [a justfile of its
 own](mkosi/justfile), runs a recipe of [just/shared.just](just/shared.just) in the caller's workspace with that
-`just`, never one the job has from elsewhere. There are no shell scripts here, but the three that mkosi runs: the
-recipes hold the code. An action's inputs reach its recipe as environment variables, never written into the command
-line.
+`just`, never one the job has from elsewhere. There are no shell scripts here, but [the one that mkosi finds by its
+name](mkosi/mkosi.postinst): the recipes hold the code. An action's inputs reach its recipe as environment variables,
+never written into the command line.
 
 ```yaml
 steps:
@@ -36,7 +36,7 @@ steps:
 ```
 
 Use `@main`: a change here reaches every repository at once, and `main` takes changes only through pull
-requests that pass CI. `just ci` lints the actions' shell steps and the workflows, and checks that each action installs `just` as `setup-just` does.
+requests that pass CI. `just ci` lints the actions' shell steps, the shell inside every recipe and the workflows, and checks that each action installs `just` as `setup-just` does.
 
 A repository tags its releases with this workflow, and no release pull request or hand-made tag:
 

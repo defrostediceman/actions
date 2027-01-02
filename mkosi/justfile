@@ -21,7 +21,10 @@ _default:
 # Build it into output/, unsigned: no key is needed. ARCH is x86-64 or arm64
 [script]
 build name arch=native: (_check name arch) _tools
-    fail() { echo "build {{ name }}: $*" >&2; exit 1; }
+    # shellcheck disable=SC2050,SC2154 # `_config` sets what isn't set here, & just fills in the rest
+    fail() {
+        echo "build {{ name }}: $*" >&2; exit 1
+    }
     config=$({{ again }} _config {{ name }})
     eval "$config"
     [[ $kind == sysext || -z $packages ]] || fail "a confext only has files in /etc. Packages go in a sysext"
@@ -35,10 +38,21 @@ build name arch=native: (_check name arch) _tools
         podman build -q --platform linux/{{ replace(arch, "x86-64", "amd64") }} --build-arg BASE="$base" --build-arg VERSION="$version" --ignorefile <(printf '%s\n' keys output .git) \
             --output "type=tar,dest=$out/tree.tar" -f extensions/{{ name }}/Containerfile . > /dev/null
     fi
+    # first into variables, as a failure inside the command below would stop nothing
+    after_build=$({{ again }} _after-build)
+    checks=$({{ again }} _checks)
     {{ run }} -v /var/tmp --mount "type=image,src=$base,dst=/base" -v "$PWD/extensions:/extensions:ro" -v {{ quote(shared) }}:/shared:ro -v "$PWD/$out:/out" \
-        -e base="$base" -e kind="$kind" -e version="$version" -e packages="$packages" -e kernel="$kernel" -e trees="$trees" -e scripts="$scripts" -e DEBUG {{ tools }} << 'EOF'
-    fail() { rm -f /out/*; echo "build {{ name }}: $*" >&2; exit 1; }
+        -e base="$base" -e kind="$kind" -e version="$version" -e packages="$packages" -e kernel="$kernel" -e trees="$trees" -e scripts="$scripts" \
+        -e after_build="$after_build" -e checks="$checks" -e DEBUG {{ tools }} << 'EOF'
+    # shellcheck disable=SC2154 # podman's -e sets them
+    fail() {
+        rm -f /out/*
+        echo "build {{ name }}: $*" >&2; exit 1
+    }
     umask 022
+    # mkosi runs these two as files. They are where no script of an extension can change them
+    printf '#!/bin/bash\nset -euo pipefail\n%s\n' "$after_build" | install -m 0755 /dev/stdin /after-build
+    printf '#!/bin/bash\nset -euo pipefail\n%s\n' "$checks" | install -m 0755 /dev/stdin /checks
     # A copy that scripts may write in. Its files are root's, & writable by root alone, whatever git's umask was
     mkdir /var/tmp/{extensions,shared,out}
     tar -C /extensions --owner=0 --group=0 --mode=u=rwX,go=rX -c . | tar -C /var/tmp/extensions -x
@@ -53,7 +67,7 @@ build name arch=native: (_check name arch) _tools
     # What mkfs.erofs & mkosi.postinst need of the OS. mkosi shows them /usr of this container, but not /base
     mkdir /usr/share/os && cp /base/etc/selinux/targeted/contexts/files/file_contexts* /usr/share/os/
 
-    # The files of ExtraTrees=, for `checks` to look that none is lost
+    # The files of ExtraTrees=, for `_checks` to look that none is lost
     for t in $trees; do find "${t%%:*}" ! -type d -printf "${t#*:}/%P\n" | sed 's|/$||'; done > /usr/share/os/files
 
     name={{ name }} args=(--distribution=custom) # which has no packages
@@ -80,7 +94,7 @@ build name arch=native: (_check name arch) _tools
     # IDs come from the name, to be the same from one build to the next. Our scripts come after the extension's own
     mkosi --include=/var/tmp/shared --include=/var/tmp/extensions --architecture={{ arch }} --output="$name" --output-directory=/var/tmp/out \
         ${version:+--image-id="$name" --image-version="$version"} --seed="$(uuidgen --sha1 --namespace @dns --name "$name-{{ arch }}")" \
-        --build-sources=. ${scripts:+--build-script=/shared/after-build} --finalize-script=/shared/checks ${DEBUG:+--debug} "${args[@]}" build 2>&1 | tee /var/tmp/log
+        --build-sources=. ${scripts:+--build-script=/after-build} --finalize-script=/checks ${DEBUG:+--debug} "${args[@]}" build 2>&1 | tee /var/tmp/log
     mv "/var/tmp/out/$name.raw" /out/
     ! grep '^note: ' /var/tmp/log > /dev/null || { echo && grep '^note: ' /var/tmp/log; } # again, where they are seen
     EOF
@@ -89,18 +103,24 @@ build name arch=native: (_check name arch) _tools
 # Merge it in a container of the OS & run its test. It asks for root (sudo, or run0), as the kernel checks images for root alone
 [script]
 test name arch=native: (_check name arch)
+    # shellcheck disable=SC2154 # `_config` sets what isn't set here
     config=$({{ again }} _config {{ name }})
     eval "$config"
     out=output/{{ name }}-{{ arch }} src=extensions/{{ name }} certificate=()
     image=$({{ again }} _image {{ name }} {{ arch }})
     rm -f "$out/tested"
-    [[ -e $src/test ]] || { echo "there is no $src/test: a bash script that runs where the extension is merged" >&2; exit 1; }
+    [[ -e $src/test ]] || {
+        echo "there is no $src/test: a bash script that runs where the extension is merged" >&2; exit 1
+    }
     # folders too: the time of one changes as a file in it is deleted
     [[ -z $(find extensions -newer "$image" -print -quit) ]] || echo "note: something in extensions/ changed after this was built. If it is part of {{ name }}: just ext build {{ name }}"
     [[ ! -e keys/extension.crt ]] || certificate=(-v "$(realpath keys/extension.crt):/extension.crt:ro")
     {{ if `id -u` == "0" { "" } else { `command -v sudo || echo run0` } }} {{ run }} --privileged --network=none --pull=newer --tmpfs /run -v /dev:/dev -v "$image:/image.raw:ro" \
         -v "$PWD/$src:/src:ro" -v "$(realpath "$src/test"):/test:ro" "${certificate[@]}" -e kind="$kind" -e name="$(basename "$image" .raw)" "$base" bash -euo pipefail -s << 'EOF' 2>&1 | cat # run0 can't write to a file itself, for SELinux
-    fail() { echo "FAIL $name: $*" >&2; exit 1; }
+    # shellcheck disable=SC2154 # podman's -e sets them
+    fail() {
+        echo "FAIL $name: $*" >&2; exit 1
+    }
     # Look inside first
     in=$(mktemp -d)
     start=$(sfdisk -qlo Start /image.raw | sed -n 2p)
@@ -134,12 +154,21 @@ test name arch=native: (_check name arch)
         [[ -e /extension.crt ]] || fail "it is signed, but keys/extension.crt is missing"
         for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
         install -D -m 0644 /extension.crt /run/verity.d/extension.crt
-        merge --image-policy=root=signed+absent:usr=signed+absent || { cat /tmp/log; fail "it doesn't merge, though its certificate is trusted"; }
+        merge --image-policy=root=signed+absent:usr=signed+absent || {
+            cat /tmp/log
+            fail "it doesn't merge, though its certificate is trusted"
+        }
     else
-        merge --image-policy='*' || { cat /tmp/log; fail "it doesn't merge"; }
+        merge --image-policy='*' || {
+            cat /tmp/log
+            fail "it doesn't merge"
+        }
     fi
     while read -r f; do cat "$f" > /dev/null || fail "$f is damaged"; done < /files
-    bash -euo pipefail -x /test > /tmp/log 2>&1 < /dev/null || { cat /tmp/log; fail "its test"; }
+    bash -euo pipefail -x /test > /tmp/log 2>&1 < /dev/null || {
+        cat /tmp/log
+        fail "its test"
+    }
     echo "ok   $name: merges, is labelled & passes its test"
     EOF
     touch "$out/tested" # `publish` looks for it. A build starts with an empty folder, so it is never of an older one
@@ -147,13 +176,20 @@ test name arch=native: (_check name arch)
 # Sign it & push it to REGISTRY, once it has passed `test`, unless it is there already. `podman login` first
 [script]
 publish name arch=native: (_check name arch) _tools
+    # shellcheck disable=SC2050,SC2154 # `_config` sets what isn't set here, & just fills in the rest
     config=$({{ again }} _config {{ name }})
     eval "$config"
-    [[ -n $registry ]] || { echo "there is no REGISTRY in extensions/mkosi.conf, such as REGISTRY=ghcr.io/you" >&2; exit 1; }
-    [[ -e keys/registry.key ]] || { echo "there is no keys/registry.key: just ext keygen" >&2; exit 1; }
+    [[ -n $registry ]] || {
+        echo "there is no REGISTRY in extensions/mkosi.conf, such as REGISTRY=ghcr.io/you" >&2; exit 1
+    }
+    [[ -e keys/registry.key ]] || {
+        echo "there is no keys/registry.key: just ext keygen" >&2; exit 1
+    }
     image=$({{ again }} _image {{ name }} {{ arch }}) login=()
     if [[ ! -e ${image%/*}/tested ]]; then
-        [[ {{ arch }} != {{ native }} ]] || { echo "it hasn't passed its test since it was built: just ext test {{ name }}" >&2; exit 1; }
+        [[ {{ arch }} != {{ native }} ]] || {
+            echo "it hasn't passed its test since it was built: just ext test {{ name }}" >&2; exit 1
+        }
         echo "note: this publishes {{ name }} for {{ arch }} untested, as this computer is another"
     fi
     {{ again }} sign {{ name }} {{ arch }}
@@ -162,7 +198,9 @@ publish name arch=native: (_check name arch) _tools
     [[ -z $kernel ]] || tag=${file#{{ name }}-}
     [[ -n $kernel ]] || tag+=-{{ arch }}
     for f in "${REGISTRY_AUTH_FILE:-}" "${XDG_RUNTIME_DIR:-/run/user/$UID}/containers/auth.json" "/run/containers/$UID/auth.json"; do
-        [[ ! -s $f ]] || { login=(-v "$f:/auth.json:ro" -e REGISTRY_AUTH_FILE=/auth.json); break; }
+        [[ ! -s $f ]] || {
+            login=(-v "$f:/auth.json:ro" -e REGISTRY_AUTH_FILE=/auth.json); break
+        }
     done
     # It has the network, so it gets the registry's keys alone
     {{ run }} --network=host "${login[@]}" -v "$PWD/keys/registry.key:/registry.key:ro" -v "$PWD/keys/registry.pub:/registry.pub:ro" -v "$image:/image.raw:ro" \
@@ -208,16 +246,22 @@ publish name arch=native: (_check name arch) _tools
 # Do one command, or several, for every extension, & say at the end which failed: `just ext each build test`
 [script]
 each +commands:
+    # shellcheck disable=SC2043 # just fills in the commands
     failed=()
     for d in extensions/*/mkosi.conf; do
         n=$(basename "${d%/*}")
         for c in {{ commands }}; do
             echo "== $c $n"
             # it gets no further, but the others do
-            {{ again }} "$c" "$n" < /dev/null || { failed+=("$c $n"); [[ $c == publish ]] || rm -rf "output/$n-{{ native }}"; break; }
+            {{ again }} "$c" "$n" < /dev/null || {
+                failed+=("$c $n")
+                [[ $c == publish ]] || rm -rf "output/$n-{{ native }}"; break
+            }
         done
     done
-    (( ! ${#failed[@]} )) || { printf 'failed: %s\n' "${failed[@]}" >&2; exit 1; }
+    ((! ${#failed[@]})) || {
+        printf 'failed: %s\n' "${failed[@]}" >&2; exit 1
+    }
 
 # ---- Now & then ----
 
@@ -244,9 +288,13 @@ keygen: _tools
     mkdir -p keys
     {{ run }} --network=none -v "$PWD/keys:/keys" -w /keys {{ tools }} << 'EOF'
     # the public ones too: a clone of the repository has those alone
-    [[ -z $(ls) ]] || { echo "keys/ has these already: $(echo *). New ones would lock out every machine that trusts them. If the .key files are missing, copy them here"; exit 1; }
+    [[ -z $(ls) ]] || {
+        echo "keys/ has these already: $(echo *). New ones would lock out every machine that trusts them. If the .key files are missing, copy them here"; exit 1
+    }
     echo '*.key' > .gitignore # first, so that git never sees them
-    openssl req -new -x509 -newkey rsa:4096 -nodes -days 3650 -subj "/CN=extension signing" -keyout extension.key -out extension.crt 2> /tmp/log || { cat /tmp/log; exit 1; }
+    openssl req -new -x509 -newkey rsa:4096 -nodes -days 3650 -subj "/CN=extension signing" -keyout extension.key -out extension.crt 2> /tmp/log || {
+        cat /tmp/log; exit 1
+    }
     skopeo generate-sigstore-key --output-prefix registry --passphrase-file /dev/null > /dev/null
     mv registry.private registry.key
     echo 'made keys/. Two are secret & two are to share:'
@@ -258,7 +306,9 @@ keygen: _tools
 # Sign an image, for machines that only take signed ones. `publish` does it by itself
 [script]
 sign name arch=native: (_check name arch) _tools
-    [[ -e keys/extension.key ]] || { echo "there is no keys/extension.key: just ext keygen" >&2; exit 1; }
+    [[ -e keys/extension.key ]] || {
+        echo "there is no keys/extension.key: just ext keygen" >&2; exit 1
+    }
     image=$({{ again }} _image {{ name }} {{ arch }})
     {{ run }} --network=none -v "$PWD/keys/extension.key:/extension.key:ro" -v "$(realpath keys/extension.crt):/extension.crt:ro" -v "$image:/image.raw" {{ tools }} << 'EOF'
     # partition 1 has the files, 2 their hashes, & 3 the signature, once it is signed
@@ -268,19 +318,25 @@ sign name arch=native: (_check name arch) _tools
     hash=$(jq -r '[.partitiontable.partitions[:2][].uuid] | join("") | ascii_downcase | gsub("-"; "")' /tmp/table)
     part 1 > /tmp/files
     part 2 > /tmp/hashes
-    veritysetup verify /tmp/files /tmp/hashes "$hash" || { echo "its files aren't the ones it was made with: it is damaged. Build it again" >&2; exit 1; }
+    veritysetup verify /tmp/files /tmp/hashes "$hash" || {
+        echo "its files aren't the ones it was made with: it is damaged. Build it again" >&2; exit 1
+    }
     if [[ $(jq '.partitiontable.partitions | length' /tmp/table) == 3 ]]; then
         part 3 | tr -d '\0' > /tmp/there
         jq -r .signature /tmp/there | base64 -d > /tmp/sig
         good() { openssl smime -verify -binary -inform der -in /tmp/sig -content <(printf %s "$hash") -certfile /extension.crt -nointern -noverify; }
-        good > /dev/null 2>&1 || { echo "it is signed already, but not with this key: build it again" >&2; exit 1; }
+        good > /dev/null 2>&1 || {
+            echo "it is signed already, but not with this key: build it again" >&2; exit 1
+        }
         echo "it is signed already"
         exit
     fi
     # The signature becomes the third partition
     printf %s "$hash" | openssl smime -sign -inkey /extension.key -signer /extension.crt -noattr -binary -outform der -out /tmp/sig
     systemd-repart --definitions=/usr/lib/systemd/repart/definitions/sysext.repart.d --copy-source=/var/empty --architecture={{ arch }} --offline=yes --dry-run=no \
-        --seed="$(jq -r .partitiontable.id /tmp/table)" --join-signature="$hash:/tmp/sig" --certificate=/extension.crt /image.raw > /tmp/log 2>&1 || { cat /tmp/log; exit 1; }
+        --seed="$(jq -r .partitiontable.id /tmp/table)" --join-signature="$hash:/tmp/sig" --certificate=/extension.crt /image.raw > /tmp/log 2>&1 || {
+            cat /tmp/log; exit 1
+        }
     echo "signed"
     EOF
 
@@ -291,13 +347,18 @@ sign name arch=native: (_check name arch) _tools
 [script]
 _config name: _tools
     for f in extensions/mkosi.conf extensions/{{ name }}/mkosi.conf; do
-        [[ -e $f ]] || { echo "there is no $f" >&2; exit 1; }
+        [[ -e $f ]] || {
+            echo "there is no $f" >&2; exit 1
+        }
     done
     {{ run }} --network=none -v "$PWD/extensions:/extensions:ro" -v {{ quote(shared) }}:/shared:ro -e EXT_BASE -e EXT_REGISTRY -e EXT_TAG -e EXT_VERSION {{ tools }} << 'EOF'
     cd /extensions/{{ name }}
     # the environment wins, for CI & to try something
     args=()
-    for v in BASE REGISTRY TAG; do e=EXT_$v; [[ -z ${!e:-} ]] || args+=(--environment="$v=${!e}"); done
+    for v in BASE REGISTRY TAG; do
+        e=EXT_$v
+        [[ -z ${!e:-} ]] || args+=(--environment="$v=${!e}")
+    done
     [[ -z ${EXT_VERSION:-} ]] || args+=(--image-version="$EXT_VERSION")
     {
         { mkosi --include=/shared --include=/extensions "${args[@]}" --json summary > /tmp/json; } 2>&1 || true
@@ -317,7 +378,10 @@ _config name: _tools
         jq -r '.Images[-1].Environment | if (.BASE // "") == "" then "there is no BASE= in Environment=, the image of the OS that it is for" else empty end,
             if (.KERNEL // "yes") != "yes" then "KERNEL= can only be yes. If it isn\u0027t for one kernel, leave it out" else empty end' /tmp/json
     } > /tmp/mistakes
-    [[ ! -s /tmp/mistakes ]] || { echo "mistakes in extensions/{{ name }}, or in what it shares with others:" >&2; cat /tmp/mistakes >&2; exit 1; }
+    [[ ! -s /tmp/mistakes ]] || {
+        echo "mistakes in extensions/{{ name }}, or in what it shares with others:" >&2
+        cat /tmp/mistakes >&2; exit 1
+    }
     jq -r '.Images[-1] | {
         kind: .Format, scripts: (.BuildScripts | join(" ")), version: (.ImageVersion // ""), packages: (.Packages | join(" ")),
         base: .Environment.BASE, registry: (.Environment.REGISTRY // ""), tag: (.Environment.TAG // "latest"), kernel: (.Environment.KERNEL // ""),
@@ -325,10 +389,101 @@ _config name: _tools
     } | to_entries[] | "\(.key)=\(.value | @sh)"' /tmp/json
     EOF
 
+# The next two only print themselves, for `build` to give to mkosi as scripts: they would change the computer they run on. Files
+# called mkosi.build & mkosi.finalize would be simpler, but mkosi runs those before an extension's own, & an extension could
+# switch them off. sed leaves out the empty lines that just puts first
+
+# mkosi runs this after an extension's own mkosi.build. It lists what that made, so that `_checks` can tell if some is lost
+[script("sed", "/./,$!d")]
+_after-build:
+    cd "$DESTDIR"
+    odd=$(find . ! -type f ! -type d ! -type l) # mkosi would wait for ever for something to come out of a pipe
+    [[ -z $odd ]] || {
+        echo "mkosi.build made these, which are no files, folders or links: $odd" >&2
+        exit 1
+    }
+    find . ! -type d -printf '/%P\n' > "$ARTIFACTDIR/made"
+
+# mkosi runs this last, on the files of the extension alone, before it makes the image. It puts right what mkosi leaves, &
+# refuses what an extension can't do, or mustn't
+[script("sed", "/./,$!d")]
+_checks:
+    name=$(jq -r .Output "$MKOSI_CONFIG") kind=$(jq -r .Format "$MKOSI_CONFIG")
+    if [[ $kind == sysext ]]; then tops=(usr opt) inside="^/(usr|opt)/" lib=usr/lib; else tops=(etc) inside="^/etc/" lib=etc; fi
+    fail() {
+        echo "$name: $*" >&2; exit 1
+    }
+    cd "$BUILDROOT"
+
+    # mkosi leaves out each file of ours that the OS has too, even where ours is another
+    extra=$SRCDIR/mkosi.extra
+    if [[ -d $extra ]]; then
+        others=$(find "$extra" -mindepth 1 -maxdepth 1 -printf '%f\n' | grep -vxF "$(printf '%s\n' "${tops[@]}")" | xargs || true)
+        [[ -z $others ]] || fail "a $kind only has files in: ${tops[*]}. But mkosi.extra has: $others"
+        cp -r --update=none --preserve=mode,links "$extra/." .
+    fi
+    touch "$ARTIFACTDIR/made" # _after-build lists there what a mkosi.build made
+    left=$(grep -vE "$inside" "$ARTIFACTDIR/made" | xargs || true)
+    [[ -z $left ]] || echo "note: left out of what mkosi.build made, as a $kind only has files in: ${tops[*]}. $left"
+    lost=$({ cat /usr/share/os/files && grep -E "$inside" "$ARTIFACTDIR/made" || true; } | while read -r f; do [[ -e .$f || -L .$f ]] || echo "$f"; done | xargs)
+    [[ -z $lost ]] || fail "these files of ExtraTrees= or mkosi.build are missing. mkosi leaves out one that the OS has too, so put it in mkosi.extra instead: $lost"
+    for p in "$SRCDIR"/patches/*.patch; do
+        [[ ! -e $p ]] || patch -p1 --fuzz=0 --forward --batch --no-backup-if-mismatch -r - < "$p" ||
+            fail "${p##*/} doesn't fit any more: what it changes, or a line beside it, is different now"
+    done
+    # Units that the packages turned on, in /etc, are turned on in /usr instead
+    for d in system user; do
+        [[ $kind != sysext || ! -d etc/systemd/$d ]] || { mkdir -p usr/lib/systemd && cp -rP --update=none "etc/systemd/$d" -t usr/lib/systemd; }
+    done
+
+    [[ $kind != sysext || -d opt ]] || tops=(usr)
+    [[ -n $(find "${tops[@]}" ! -type d ! -path '*/extension-release.d/*' -print -quit) ]] || fail "it holds no files in: ${tops[*]}"
+    modules=$(find "${tops[@]}" -path 'usr/share/selinux/*' -type f \( -name '*.pp*' -o -name '*.cil*' \) -printf '/%p ')
+    [[ -z $modules ]] || fail "an extension can't load SELinux modules. The OS image must have the packages of these: $modules"
+    dead=$(find "${tops[@]}" -path 'usr/*bin/*' -lname '/etc/alternatives/*' -printf '/%p ')
+    [[ -z $dead ]] || fail "these programs are links to /etc/alternatives, which a sysext can't bring. Put your own link to the real program in mkosi.extra, or take it out with RemoveFiles=: $dead"
+    caps=$(getfattr -R -h -m '^security.capability$' "${tops[@]}" 2> /dev/null | sed -n 's|^# file: |/|p')
+    [[ -z $caps ]] || fail "an extension can't give file capabilities, which these need: $caps"
+    bad=$(find "${tops[@]}" \( ! -type f ! -type d ! -type l -o -name '*[[:cntrl:]]*' \) -printf '/%p ')
+    [[ -z $bad ]] || fail "devices, sockets & names with control characters are refused: $bad"
+    bad=$(find "${tops[@]}" -regextype posix-extended -regex '(usr/lib|usr/local/lib|etc)/(os-release|verity\.d|systemd/(sysext|confext|system)\.conf(\.d)?|systemd/system/((systemd-\.)?service\.d|systemd-(sysext|confext)[^/]*))' -printf '/%p ')
+    [[ -z $bad ]] || fail "these would change what the machine is, or trusts: $bad"
+
+    # Only the setuid programs that SETUID names stay so. They must be root's already, as every file of the image will be
+    for f in ${SETUID:-}; do
+        [[ -f .$f && ! -L .$f && -u .$f && -O .$f && -G .$f ]] || fail "SETUID names $f, which isn't there, or isn't setuid & root's"
+    done
+    find "${tops[@]}" -type f -perm /6000 | while read -r f; do
+        [[ " ${SETUID:-} " != *" /$f "* ]] || continue
+        echo "note: no longer setuid, as SETUID doesn't name it: /$f"
+        mode=$(stat -c %a "$f")
+        install -m "${mode: -3}" "$f" /tmp/plain && mv /tmp/plain "$f"
+    done
+
+    # The overlay that the packages went into leaves marks of its own
+    for a in origin impure; do find "${tops[@]}" ! -type l -exec setfattr -x "user.overlay.$a" {} + 2> /dev/null || true; done
+
+    # mkosi has written extension-release by now, from the OS's os-release
+    release=$lib/extension-release.d/extension-release.$name
+    others=$(find "${release%/*}" -type f ! -path "$release")
+    [[ -z $others ]] || fail "an extension only has an extension-release of its own name, $name. It has: $others"
+    # mkosi copies the OS's kernel version too, if it has it, & the extension would no longer merge after a kernel update
+    [[ -n ${KERNEL:-} ]] || sed -i "/^${kind^^}_LEVEL=/d" "$release"
+    # so that systemd reads its units as it merges it
+    [[ -z $(find "$lib"/systemd/{system,user} ! -type d -print -quit 2> /dev/null) ]] || echo EXTENSION_RELOAD_MANAGER=1 >> "$release"
+    # so that the image's file may have another name than the extension
+    setfattr -n user.extension-release.strict -v 0 "$release"
+
 # Names go into commands & file names, so they are plain
+[script]
 _check name arch:
-    @[[ {{ quote(name) }} =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "a name is lowercase letters, digits & dashes, not:" {{ quote(name) }} >&2; exit 1; }
-    @[[ {{ quote(arch) }} =~ ^(x86-64|arm64)$ ]] || { echo "ARCH is x86-64 or arm64, not:" {{ quote(arch) }} >&2; exit 1; }
+    # shellcheck disable=SC2050 # just fills in the names
+    [[ {{ quote(name) }} =~ ^[a-z0-9][a-z0-9-]*$ ]] || {
+        echo "a name is lowercase letters, digits & dashes, not:" {{ quote(name) }} >&2; exit 1
+    }
+    [[ {{ quote(arch) }} =~ ^(x86-64|arm64)$ ]] || {
+        echo "ARCH is x86-64 or arm64, not:" {{ quote(arch) }} >&2; exit 1
+    }
 
 # The path of an image
 _image name arch:
@@ -339,5 +494,7 @@ _image name arch:
 _tools:
     podman image exists {{ image }} || {
         echo "making the image with mkosi: some minutes, the first time only" >&2
-        log=$(podman build -q -t {{ image }} {{ quote(shared) }} 2>&1) || { echo "$log" >&2; exit 1; }
+        log=$(podman build -q -t {{ image }} {{ quote(shared) }} 2>&1) || {
+            echo "$log" >&2; exit 1
+        }
     }
