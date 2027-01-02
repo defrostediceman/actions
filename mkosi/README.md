@@ -72,7 +72,7 @@ so is a file where nothing looks for it. These are the settings you need most:
 | `REGISTRY=` | `publish` pushes to `REGISTRY/NAME:TAG-ARCH`. For one on `localhost` it doesn't ask for TLS |
 | `TAG=` | `latest` if there is none |
 | `SETUID=/usr/bin/sudo` | programs that stay setuid. Any other no longer is |
-| `KERNEL=yes` | it is for the kernel of BASE alone, as kernel modules are. That is then in its name & is its tag. The os-release of BASE must have the kernel's version as `SYSEXT_LEVEL` |
+| `KERNEL=yes` | it is for the kernel of BASE alone, as kernel modules are. That is then in its name & is its tag. The os-release of BASE must have the kernel's version as `SYSEXT_LEVEL`. Nothing here checks that the modules are signed, as Secure Boot needs: sign them before, such as with [module-sign](../README.md) |
 
 Four can be given for one run too, with `EXT_` in front, & win over the files: `EXT_BASE=localhost/my-os just ext build hello`. The others are
 `EXT_REGISTRY`, `EXT_TAG` & `EXT_VERSION`.
@@ -188,6 +188,6 @@ mkosi leaves some things that an extension needs otherwise, & `_checks` in the [
 ## Change this folder
 
 1. Clone it, & try your change in your own repository: `ACTIONS=~/actions just ext build hello`. The path must be a full one.
-2. In the clone: `just ci`, which looks for mistakes, some seconds, & `just test-mkosi`, about 8 minutes. That builds the example & tries all that must be
+2. In the clone: `just ci`, which looks for mistakes, some seconds, & `just test-mkosi`, about 10 minutes. That builds the example & tries all that must be
    refused. It asks for your password.
 3. Once it is on `main`, put its commit in your workflow, wherever that names `actions/mkosi`.
