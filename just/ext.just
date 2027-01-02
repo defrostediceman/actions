@@ -31,7 +31,9 @@
 ext-build out:
     #!/usr/bin/env bash
     set -euo pipefail
-    fail() { echo "ext-build: $*" >&2; exit 1; }
+    fail() {
+        echo "ext-build: $*" >&2; exit 1
+    }
     kind=${EXT_KIND:-sysext} name=${EXT_NAME:-} version=${EXT_VERSION:-} arch=${EXT_ARCH:-}
     id=${EXT_ID:-_any} version_id=${EXT_VERSION_ID:-} base=${EXT_BASE:-ghcr.io/defrostediceman/fedora-bootc:45}
     [[ $kind =~ ^(sysext|confext)$ ]] || fail "EXT_KIND is sysext or confext, not '$kind'"
@@ -52,8 +54,8 @@ ext-build out:
     [[ ${EXT_RESTART_UNITS:-} != *$'\n'* ]] || fail "EXT_RESTART_UNITS: separate the units with spaces, on one line"
     read -ra restart <<< "${EXT_RESTART_UNITS:-}"
     for u in "${restart[@]}"; do
-        [[ $u =~ ^[A-Za-z0-9:_.@-]+\.(service|socket|timer|path|target)$ && $u != *@.* ]] \
-            || fail "EXT_RESTART_UNITS: '$u' is no unit name, such as foo.service or foo@bar.service"
+        [[ $u =~ ^[A-Za-z0-9:_.@-]+\.(service|socket|timer|path|target)$ && $u != *@.* ]] ||
+            fail "EXT_RESTART_UNITS: '$u' is no unit name, such as foo.service or foo@bar.service"
     done
     file=${EXT_FILE:-$name-$version${arch:+-$arch}.raw}
     [[ $file =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*\.raw$ ]] || fail "EXT_FILE must be letters, digits, '.', '_', '+', '~' or '-', ending .raw: '$file'"
@@ -70,7 +72,7 @@ ext-build out:
     # partitions are typed for one architecture: an image for any is typed for this machine's
     part_arch=${arch:-$native}
     install=false
-    if (( ${#packages[@]} + ${#given[@]} )); then
+    if ((${#packages[@]} + ${#given[@]})); then
         [[ $kind == sysext ]] || fail "packages go in a sysext: a confext carries configuration in EXT_TREE"
         [[ $arch == "$native" ]] || fail "packages are installed for this machine's architecture: set EXT_ARCH=$native, or build on a machine of '$arch'"
         [[ $base =~ ^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$ ]] || fail "EXT_BASE is no image reference: '$base'"
@@ -78,7 +80,7 @@ ext-build out:
     fi
     epoch=${SOURCE_DATE_EPOCH:-}
     if [[ -z $epoch ]]; then
-        epoch=$(git log -1 --format=%ct 2>/dev/null) || fail "set SOURCE_DATE_EPOCH: there is no commit to take the time from"
+        epoch=$(git log -1 --format=%ct 2> /dev/null) || fail "set SOURCE_DATE_EPOCH: there is no commit to take the time from"
     fi
     [[ $epoch =~ ^[0-9]+$ ]] || fail "SOURCE_DATE_EPOCH is not a number: '$epoch'"
     mkdir -p -- "$1"
@@ -120,7 +122,7 @@ ext-build out:
             got=$(podman image inspect --format '{{ "{{.Architecture}}" }}' "$base")
             [[ $got == "$goarch" ]] || fail "EXT_BASE $base is for $got, not $goarch"
         else
-            podman pull -q --arch="$goarch" "$base" >/dev/null
+            podman pull -q --arch="$goarch" "$base" > /dev/null
         fi
         labels=(--mount "type=image,src=$base,dst=/base")
         # mkosi mounts overlays & runs dnf in namespaces of its own: privileged, in this user's namespace
@@ -317,7 +319,7 @@ ext-build out:
         mv -- "/out/.$FILE.new" "/out/$FILE"
         echo "$roothash" > /var/tmp/roothash
         echo "ext-build: /out/$FILE, $(grep -vc "^d" /var/tmp/paths) files, $(sed "s/$/;/" "$root/$release" | tr -d "\n") roothash $roothash, unsigned"'
-    roothash=$(<"$work/roothash")
+    roothash=$(< "$work/roothash")
     echo "ext-build: $out/$file"
     [[ -z ${GITHUB_OUTPUT:-} ]] || printf 'image=%s\nroothash=%s\n' "$out/$file" "$roothash" >> "$GITHUB_OUTPUT"
 
@@ -331,7 +333,9 @@ ext-build out:
 ext-sign image:
     #!/usr/bin/env bash
     set -euo pipefail
-    fail() { echo "ext-sign: $*" >&2; exit 1; }
+    fail() {
+        echo "ext-sign: $*" >&2; exit 1
+    }
     img=$(realpath -e -- "$1")
     [[ -f $img && $img == *.raw ]] || fail "not an image: $1"
     # not /tmp, which can be a small tmpfs: the image's partitions are copied here
@@ -428,7 +432,9 @@ ext-sign image:
 ext-publish image:
     #!/usr/bin/env bash
     set -euo pipefail
-    fail() { echo "ext-publish: $*" >&2; exit 1; }
+    fail() {
+        echo "ext-publish: $*" >&2; exit 1
+    }
     img=$(realpath -e -- "$1")
     [[ -f $img && $img == *.raw ]] || fail "not an image: $1"
     repo=${EXT_REPOSITORY:-} tls=${EXT_TLS_VERIFY:-true}
@@ -436,7 +442,7 @@ ext-publish image:
     [[ $tls =~ ^(true|false)$ ]] || fail "EXT_TLS_VERIFY is true or false, not '$tls'"
     [[ $tls == true || $repo =~ ^(localhost|127\.0\.0\.1)(:[0-9]+)?/ ]] || fail "EXT_TLS_VERIFY=false is for a registry on localhost only"
     read -ra tags <<< "${EXT_TAGS:-}"
-    (( ${#tags[@]} )) || fail "EXT_TAGS, the tags to move to the image, is not set"
+    ((${#tags[@]})) || fail "EXT_TAGS, the tags to move to the image, is not set"
     for t in "${tags[@]}"; do
         [[ $t =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ && $t != staged ]] || fail "EXT_TAGS: '$t' is no tag of its own"
     done
@@ -536,7 +542,7 @@ ext-publish image:
         done
         echo "sha256:$manifest" > /keys/digest
         echo "ext-publish: $REPO@sha256:$manifest as $TAGS, signed, of $FILE"'
-    digest=$(<"$keys/digest")
+    digest=$(< "$keys/digest")
     pub=${pubdir:+$pubdir/key.pub}
     [[ -z $pub ]] || echo "ext-publish: the public key is $pub"
     [[ -z ${GITHUB_OUTPUT:-} ]] || printf 'digest=%s\nreference=%s\npub=%s\n' "$digest" "$repo@$digest" "${pub:-$(realpath -e -- "$EXT_SIGSTORE_PUB")}" >> "$GITHUB_OUTPUT"

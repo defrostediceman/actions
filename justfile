@@ -46,7 +46,9 @@ shellcheck-mkosi:
     for r in "build x" "test x" "publish x" "each x" "show x" keygen "sign x" "_config x"; do
         f=$d/${r%% *}
         # shellcheck disable=SC2086 # a recipe & its argument
-        just --justfile mkosi/justfile --dry-run $r > "$f" 2>&1 || { cat "$f" >&2; exit 1; }
+        just --justfile mkosi/justfile --dry-run $r > "$f" 2>&1 || {
+            cat "$f" >&2; exit 1
+        }
         awk "/<< 'EOF'/ { f = 1; next } /^EOF\$/ { f = 0 } f" "$f" > "$f-inside"
         [[ -s "$f-inside" ]] || rm "$f-inside"
     done
@@ -60,14 +62,19 @@ action-just:
     #!/usr/bin/env bash
     set -euo pipefail
     actions=$(just _actions)
-    jq -se '[.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps | length] == [1]' <<<"$actions" >/dev/null \
-        || { echo "action-just: setup-just is not one step" >&2; exit 1; }
+    jq -se '[.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps | length] == [1]' <<< "$actions" > /dev/null || {
+        echo "action-just: setup-just is not one step" >&2; exit 1
+    }
     bad=$(jq -sr '(.[] | select(.file == "setup-just/action.yaml") | .doc.runs.steps[0]) as $step | .[]
-        | select(.doc.runs.steps[0] != $step) | .file' <<<"$actions")
-    [[ -z $bad ]] || { printf '%s\naction-just: these do not start with setup-just'"'"'s step\n' "$bad" >&2; exit 1; }
-    runs=$(jq -r '.file as $f | .doc.runs.steps[1:][].run // empty | split("\n")[] | "\($f): \(.)"' <<<"$actions")
-    bad=$(grep -E ': (.*[[:space:];|&(])?just[[:space:]]' <<<"$runs" || true)
-    [[ -z $bad ]] || { printf '%s\naction-just: these run a just of the job'"'"'s, not "$RUNNER_TEMP/just/just"\n' "$bad" >&2; exit 1; }
+        | select(.doc.runs.steps[0] != $step) | .file' <<< "$actions")
+    [[ -z $bad ]] || {
+        printf '%s\naction-just: these do not start with setup-just'"'"'s step\n' "$bad" >&2; exit 1
+    }
+    runs=$(jq -r '.file as $f | .doc.runs.steps[1:][].run // empty | split("\n")[] | "\($f): \(.)"' <<< "$actions")
+    bad=$(grep -E ': (.*[[:space:];|&(])?just[[:space:]]' <<< "$runs" || true)
+    [[ -z $bad ]] || {
+        printf '%s\naction-just: these run a just of the job'"'"'s, not "$RUNNER_TEMP/just/just"\n' "$bad" >&2; exit 1
+    }
     echo "action-just: ok"
 
 # Each action.yaml as a line of JSON, {file, doc}
@@ -85,7 +92,9 @@ pins mode="check":
     #!/usr/bin/env bash
     set -euo pipefail
     mode=$1
-    [[ $mode =~ ^(check|write)$ ]] || { echo "pins: MODE is check or write" >&2; exit 2; }
+    [[ $mode =~ ^(check|write)$ ]] || {
+        echo "pins: MODE is check or write" >&2; exit 2
+    }
     d=$(mktemp -d)
     trap 'rm -rf -- "$d"' EXIT
     # every checksum first, then one rewrite of the files: a failed download changes nothing
@@ -95,24 +104,32 @@ pins mode="check":
         local url=$1 sums=$2 asset=$3 prefix=$4 want
         shift 4
         want=$(curl -fsSL --retry 3 "$url/$sums" | awk -v a="$asset" '$2 == a || $2 == "*" a { print $1 }')
-        [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "pins: $url/$sums has no one checksum for $asset" >&2; exit 1; }
+        [[ $want =~ ^[0-9a-f]{64}$ ]] || {
+            echo "pins: $url/$sums has no one checksum for $asset" >&2; exit 1
+        }
         if [[ $mode == write ]]; then
             curl -fsSL --retry 3 -o "$d/f" "$url/$asset"
-            [[ $(sha256sum "$d/f" | cut -d' ' -f1) == "$want" ]] || { echo "pins: $asset does not match its $sums" >&2; exit 1; }
+            [[ $(sha256sum "$d/f" | cut -d' ' -f1) == "$want" ]] || {
+                echo "pins: $asset does not match its $sums" >&2; exit 1
+            }
         fi
         prefixes+=("$prefix") wants+=("$want") lists+=("$*")
     }
     v=$(sed -n 's/^ *v=\([0-9.]*\) dir=[$]RUNNER_TEMP\/just$/\1/p' setup-just/action.yaml)
-    [[ -n $v ]] || { echo "pins: no just version in setup-just" >&2; exit 1; }
+    [[ -n $v ]] || {
+        echo "pins: no just version in setup-just" >&2; exit 1
+    }
     mapfile -t files < <(git ls-files '*/action.yaml')
     for arch in x86_64 aarch64; do
         pin "https://github.com/casey/just/releases/download/$v" SHA256SUMS "just-$v-$arch-unknown-linux-musl.tar.gz" \
             " *$arch\) arch=$arch sum=" "${files[@]}"
     done
     a=$(sed -n 's/^act_version := "\(v[0-9.]*\)"$/\1/p' just/act.just)
-    [[ -n $a ]] || { echo "pins: no act version in just/act.just" >&2; exit 1; }
+    [[ -n $a ]] || {
+        echo "pins: no act version in just/act.just" >&2; exit 1
+    }
     pin "https://github.com/nektos/act/releases/download/$a" checksums.txt act_Linux_x86_64.tar.gz " *x86_64\) arch=x86_64 sum=" just/act.just
-    pin "https://github.com/nektos/act/releases/download/$a" checksums.txt act_Linux_arm64.tar.gz " *aarch64[|]arm64\) arch=arm64 sum=" just/act.just
+    pin "https://github.com/nektos/act/releases/download/$a" checksums.txt act_Linux_arm64.tar.gz " *aarch64 [|] arm64\) arch=arm64 sum=" just/act.just
     if [[ $mode == write ]]; then
         mkdir "$d/new"
         for i in "${!prefixes[@]}"; do
@@ -133,7 +150,7 @@ pins mode="check":
             fi
         done
     done
-    (( bad == 0 )) || exit 1
+    ((bad == 0)) || exit 1
     echo "pins: just $v, act $a"
 
 repin: (pins "write")
@@ -143,13 +160,13 @@ test-checkout persist:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ "{{ persist }}" == true ]]; then
-        git config --local --get-regexp extraheader >/dev/null
-        git ls-remote -q origin HEAD >/dev/null
+        git config --local --get-regexp extraheader > /dev/null
+        git ls-remote -q origin HEAD > /dev/null
     else
         ! git config --local --get-regexp extraheader
     fi
     [[ -z "$(git status --porcelain --ignored)" ]]
-    git rev-parse --verify -q origin/main >/dev/null
+    git rev-parse --verify -q origin/main > /dev/null
     echo "checkout ok (persist={{ persist }})"
 
 # Run in CI before ./free-space: notes how much room there is, & that it leaves a runner of our own alone
@@ -168,7 +185,7 @@ test-free-space:
     set -euo pipefail
     before=$(< "$RUNNER_TEMP/free.before") after=$(df --output=avail -B1G / | tail -n 1)
     echo "free-space: $before GB free before, $after GB after"
-    (( after >= before + 10 ))
+    ((after >= before + 10))
     [[ -w /opt/hostedtoolcache ]]
 
 # Run in CI before ./setup-podman installs one: uses the runner's podman, & notes what must not change
@@ -176,7 +193,10 @@ test-podman-before:
     #!/usr/bin/env bash
     set -euo pipefail
     [[ ! -e /usr/local/bin/podman ]]
-    for i in 1 2 3; do podman run --rm {{ busybox }} true; sudo podman run --rm {{ busybox }} true; done
+    for i in 1 2 3; do
+        podman run --rm {{ busybox }} true
+        sudo podman run --rm {{ busybox }} true
+    done
     find /etc/containers -maxdepth 1 -type f -exec sha256sum {} + > "$RUNNER_TEMP/containers.sums"
     stat -c %a /usr/local/bin > "$RUNNER_TEMP/bin.mode"
 
@@ -188,7 +208,9 @@ test-podman major=`sed -n 's/^    default: "\(.*\)"$/\1/p' setup-podman/action.y
     podman run --rm --network=none {{ busybox }} true
     if [[ "${ACT:-}" != true ]]; then
         grep -q cgroupfs ~/.config/containers/containers.conf
-        die() { echo "test-podman: $1" >&2; exit 1; }
+        die() {
+            echo "test-podman: $1" >&2; exit 1
+        }
         ! sudo grep -q '^unpriv_bwrap ' /sys/kernel/security/apparmor/profiles || die "AppArmor still limits bwrap"
         version=$(sed -nE 's/^FROM [^:@]+:([0-9.]+)@sha256:.*/\1/p' "setup-podman/{{ major }}/Containerfile")
         [[ "$version" == "{{ major }}".* ]] || die "podman {{ major }} is pinned to '$version'"
@@ -198,11 +220,11 @@ test-podman major=`sed -n 's/^    default: "\(.*\)"$/\1/p' setup-podman/action.y
             who=${as:-rootless}
             [[ $($as podman version --format '{{{{.Client.Version}}') == "$version" ]] || die "$who: not podman $version"
             # its own runtime & helpers, not the runner's older ones
-            [[ $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}') == "/usr/local/bin/crun /usr/local/lib/podman/conmon" ]] \
-                || die "$who: $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}')"
+            [[ $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}') == "/usr/local/bin/crun /usr/local/lib/podman/conmon" ]] ||
+                die "$who: $($as podman info --format '{{{{.Host.OCIRuntime.Path}} {{{{.Host.Conmon.Path}}')"
             root=$([[ -n "$as" ]] && echo /var/lib || echo "$HOME/.local/share")/containers/storage
             [[ $($as podman info --format '{{{{.Store.GraphRoot}}') == "$root" ]] || die "$who: its storage is not $root"
-            $as podman build -q -t localhost/test-podman "$dir" >/dev/null
+            $as podman build -q -t localhost/test-podman "$dir" > /dev/null
             [[ $($as podman run --rm localhost/test-podman cat /built) == built ]] || die "$who: the image is not what was built"
             # the network, by name
             $as podman run --rm {{ busybox }} wget -q -O /dev/null https://github.com || die "$who: no network"
@@ -210,9 +232,12 @@ test-podman major=`sed -n 's/^    default: "\(.*\)"$/\1/p' setup-podman/action.y
         podman run --rm --network=none {{ busybox }} true || die "rootless: not after root's podman"
         sudo curl -fsS --unix-socket /run/podman/podman.sock http://d/v5.0.0/libpod/version | grep -qF "\"$version\"" || die "the socket is another podman's"
         # each container's cleanup ends, which a lock of the older podman's would stop
-        for try in {1..20}; do pgrep -f 'podman.* container cleanup' >/dev/null || break; sleep 0.5; done
+        for try in {1..20}; do
+            pgrep -f 'podman.* container cleanup' > /dev/null || break
+            sleep 0.5
+        done
         ! pgrep -af 'podman.* container cleanup' || die "cleanups hang"
-        [[ $(</usr/local/share/setup-podman/version) == "$version" ]] || die "the install is not marked as whole"
+        [[ $(< /usr/local/share/setup-podman/version) == "$version" ]] || die "the install is not marked as whole"
         [[ -z $(docker ps -aq) ]] || die "the install left a container"
         # Docker's own runc, not the image's
         [[ ! -e /usr/local/bin/runc ]] || die "there is a runc in /usr/local/bin"
@@ -226,7 +251,9 @@ test-lint:
     set -euo pipefail
     lint() { just --justfile "{{ justfile_directory() }}/just/shared.just" --working-directory "$PWD" lint; }
     # with ! a failure would not stop the script
-    rejects() { if lint >/dev/null 2>&1; then echo "test-lint: accepted $1" >&2; exit 1; fi; }
+    rejects() { if lint > /dev/null 2>&1; then
+        echo "test-lint: accepted $1" >&2; exit 1
+    fi; }
     TITLE="feat(lint): a conventional title & more" lint
     TITLE='Revert "feat(lint): a conventional title"' lint
     TITLE="Not conventional." rejects "a title that is not conventional"
@@ -251,24 +278,24 @@ test-lint:
     git -C "$t/src" commit -q --allow-empty -m "feat: pr"
     git clone -q --depth 2 --branch main "file://$t/src" "$t/depth2"
     # cut inside the range: the last commit lints, a range back to the start does not
-    ( cd "$t/depth2" && FROM=$(git rev-parse HEAD~1) TO=HEAD lint >/dev/null )
-    ( cd "$t/depth2" && FROM=0000000000000000000000000000000000000000 TO=HEAD rejects "a range cut off inside" )
+    (cd "$t/depth2" && FROM=$(git rev-parse HEAD~1) TO=HEAD lint > /dev/null)
+    (cd "$t/depth2" && FROM=0000000000000000000000000000000000000000 TO=HEAD rejects "a range cut off inside")
     # a title may be 100 characters, not counting the number GitHub adds to it
     long="feat: $(printf 'x%.0s' {1..94})"
     git init -q -b main "$t/long" && git -C "$t/long" commit -q --allow-empty -m "$long (#123)"
-    ( cd "$t/long" && FROM=0000000000000000000000000000000000000000 lint >/dev/null )
+    (cd "$t/long" && FROM=0000000000000000000000000000000000000000 lint > /dev/null)
     git -C "$t/long" commit -q --allow-empty -m "${long}x (#123)"
-    ( cd "$t/long" && FROM=HEAD~1 rejects "a title over 100 characters, not counting its number" )
+    (cd "$t/long" && FROM=HEAD~1 rejects "a title over 100 characters, not counting its number")
     # cut below FROM on a branch that left its line: "old work" would be linted
     git clone -q "file://$t/src" "$t/cut"
     git -C "$t/cut" fetch -q --depth 1 origin main
-    ( cd "$t/cut" && FROM=origin/main TO=origin/pr rejects "a range cut off below FROM" )
+    (cd "$t/cut" && FROM=origin/main TO=origin/pr rejects "a range cut off below FROM")
     # a cut that is not the range's: another repository's commit fetched at depth 1
     git clone -q "file://$t/src" "$t/other"
-    git init -q -b main "$t/elsewhere" && git -C "$t/elsewhere" commit -q --allow-empty -m "x" \
-        && git -C "$t/elsewhere" commit -q --allow-empty -m "y"
+    git init -q -b main "$t/elsewhere" && git -C "$t/elsewhere" commit -q --allow-empty -m "x" &&
+        git -C "$t/elsewhere" commit -q --allow-empty -m "y"
     git -C "$t/other" fetch -q --depth 1 "file://$t/elsewhere" main
-    ( cd "$t/other" && FROM=origin/main~1 TO=origin/main lint >/dev/null )
+    (cd "$t/other" && FROM=origin/main~1 TO=origin/main lint > /dev/null)
     echo "test-lint: ok"
 
 # A tiny RPM in DIR, for testing rpm-sign
@@ -310,8 +337,10 @@ test-rpm-recipe:
             rpm2archive -n < "$r" | tar -x -C "/${pair%:*}"
             [[ $(<"/${pair%:*}/usr/bin/tool") == "${pair%:*}" ]]
         done'
-    if out=$(build v1.0.0 "$t/a" 2>&1); then echo "test-rpm-recipe: accepted v1.0.0" >&2; exit 1; fi
-    grep -q "not a version" <<<"$out"
+    if out=$(build v1.0.0 "$t/a" 2>&1); then
+        echo "test-rpm-recipe: accepted v1.0.0" >&2; exit 1
+    fi
+    grep -q "not a version" <<< "$out"
     echo "test-rpm-recipe: ok"
 
 # Run in CI: rpm-sign signs a built RPM with a key made for the run, again with only the new key's
@@ -336,11 +365,15 @@ test-rpm-sign:
     RPM_SIGN_TEST=1 sign "$dir/rpms"
     refuses() {
         local why=$1 out; shift
-        if out=$("$@" 2>&1); then echo "test-rpm-sign: accepted $why" >&2; exit 1; fi
-        grep -q "$why" <<<"$out" || { echo "test-rpm-sign: refused, but not for $why: $out" >&2; exit 1; }
+        if out=$("$@" 2>&1); then
+            echo "test-rpm-sign: accepted $why" >&2; exit 1
+        fi
+        grep -q "$why" <<< "$out" || {
+            echo "test-rpm-sign: refused, but not for $why: $out" >&2; exit 1
+        }
     }
     refuses "test signing refused" env GITHUB_REF=refs/tags/v1.0.0 ACT= RPM_SIGN_TEST=1 just --justfile just/shared.just rpm-sign "$dir/rpms"
-    refuses "is not the key of" env RPM_SIGNING_KEY="$(<"$dir/key/private")" just --justfile just/shared.just rpm-sign "$dir/other"
+    refuses "is not the key of" env RPM_SIGNING_KEY="$(< "$dir/key/private")" just --justfile just/shared.just rpm-sign "$dir/other"
     refuses "RPM_SIGNING_KEY is not set" env RPM_SIGNING_KEY= just --justfile just/shared.just rpm-sign "$dir/other"
     echo "test-rpm-sign: ok"
 
@@ -354,8 +387,12 @@ test-sysext:
     sysext() { env SOURCE_DATE_EPOCH=1700000000 SYSEXT_NAME=sysext-test SYSEXT_VERSION=1.0 "$@" just --justfile just/shared.just sysext "$dir/out"; }
     refuses() {
         local why=$1 out; shift
-        if out=$(sysext "$@" 2>&1); then echo "test-sysext: accepted $why" >&2; exit 1; fi
-        grep -q "$why" <<<"$out" || { echo "test-sysext: refused, but not for $why: $out" >&2; exit 1; }
+        if out=$(sysext "$@" 2>&1); then
+            echo "test-sysext: accepted $why" >&2; exit 1
+        fi
+        grep -q "$why" <<< "$out" || {
+            echo "test-sysext: refused, but not for $why: $out" >&2; exit 1
+        }
     }
     image=$(just --justfile just/shared.just _tools-image sysext)
     inspect() { podman run --rm --security-opt label=disable -v "$dir/out:/out:ro" "$image" bash -euo pipefail -c "$1"; }
@@ -369,7 +406,9 @@ test-sysext:
     sysext SYSEXT_TREE="$dir/tree"
     a=$(sha256sum < "$dir/out/sysext-test-1.0.raw")
     sysext SYSEXT_TREE="$dir/tree"
-    [[ $(sha256sum < "$dir/out/sysext-test-1.0.raw") == "$a" ]] || { echo "test-sysext: not reproducible" >&2; exit 1; }
+    [[ $(sha256sum < "$dir/out/sysext-test-1.0.raw") == "$a" ]] || {
+        echo "test-sysext: not reproducible" >&2; exit 1
+    }
     sysext SYSEXT_TREE="$dir/tree" SYSEXT_ARCH=x86-64
     inspect '
         listing=$(unsquashfs -pf /dev/stdout /out/sysext-test-1.0.raw)
@@ -450,8 +489,8 @@ test-sysext:
     refuses "is ordered after sysinit.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-reset.service
     refuses "is ordered after basic.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-pre-fix.service
     refuses "is ordered after basic.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=insttest-a@one.service
-    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=insttest-a@two.service >/dev/null
-    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS="shadowtest-x.service sysext-test-comment.service" >/dev/null
+    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=insttest-a@two.service > /dev/null
+    sysext SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS="shadowtest-x.service sysext-test-comment.service" > /dev/null
     refuses "sysext-test-late.service needs DefaultDependencies=no" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-late.service
     refuses "is ordered after nftables.service, which is not in the image" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-host.service
     refuses "is ordered after sysinit.target" SYSEXT_TREE="$dir/units" SYSEXT_RESTART_UNITS=sysext-test-cont.service
@@ -492,7 +531,8 @@ test-sysext:
     podman run --rm --user 1000:1000 --security-opt label=disable -v "$dir/nonroot:/t" {{ fedora_image }} install -m 4755 /dev/null /t/usr/bin/x
     refuses "would become root" SYSEXT_TREE="$dir/nonroot"
     mkdir -p "$dir/dup/a" "$dir/dup/b"
-    cp "$dir/rpms/"*.rpm "$dir/dup/a/"; cp "$dir/rpms/"*.rpm "$dir/dup/b/"
+    cp "$dir/rpms/"*.rpm "$dir/dup/a/"
+    cp "$dir/rpms/"*.rpm "$dir/dup/b/"
     refuses "two RPMs named" SYSEXT_RPMS="$dir/dup/a $dir/dup/b"
     echo "test-sysext: ok"
 
@@ -502,15 +542,20 @@ test-sysext-merge image:
     #!/usr/bin/env bash
     set -euo pipefail
     # not CI, which is easily set by hand on a host whose /usr this would change
-    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${ACT:-}" != true ]] || { echo "test-sysext-merge changes /usr: GitHub's runners only" >&2; exit 1; }
-    [[ ! -e /usr/bin/sysext-test-hello ]] || { echo "test-sysext-merge: /usr/bin/sysext-test-hello is there already" >&2; exit 1; }
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${ACT:-}" != true ]] || {
+        echo "test-sysext-merge changes /usr: GitHub's runners only" >&2; exit 1
+    }
+    [[ ! -e /usr/bin/sysext-test-hello ]] || {
+        echo "test-sysext-merge: /usr/bin/sysext-test-hello is there already" >&2; exit 1
+    }
     # under its own name, NAME-VERSION.raw, as a host gets it
     target=/run/extensions/$(basename "{{ image }}")
     sudo install -D -m 0644 "{{ image }}" "$target"
     trap 'sudo systemd-sysext unmerge || true; sudo rm -f "$target"' EXIT
     systemctl --version | head -n 1
     if ! sudo SYSTEMD_LOG_LEVEL=debug timeout 120 systemd-sysext refresh > /tmp/ext-merge.log 2>&1; then
-        tail -n 60 /tmp/ext-merge.log >&2; echo "test-ext-merge: the refresh failed or hung" >&2; exit 1
+        tail -n 60 /tmp/ext-merge.log >&2
+        echo "test-ext-merge: the refresh failed or hung" >&2; exit 1
     fi
     systemd-sysext status
     [[ $(/usr/bin/sysext-test-hello) == sysext-test-ok ]]
@@ -531,8 +576,12 @@ test-ext:
     build() { env SOURCE_DATE_EPOCH=1700000000 EXT_VERSION=1.0 "$@" just --justfile just/shared.just --working-directory . ext-build "$dir/out"; }
     refuses() {
         local why=$1 out; shift
-        if out=$("$@" 2>&1); then echo "test-ext: accepted $why" >&2; exit 1; fi
-        grep -q -- "$why" <<<"$out" || { echo "test-ext: refused, but not for $why: $out" >&2; exit 1; }
+        if out=$("$@" 2>&1); then
+            echo "test-ext: accepted $why" >&2; exit 1
+        fi
+        grep -q -- "$why" <<< "$out" || {
+            echo "test-ext: refused, but not for $why: $out" >&2; exit 1
+        }
     }
     case $(uname -m) in x86_64) native=x86-64 other=arm64 ;; aarch64) native=arm64 other=x86-64 ;; esac
     image=$(just --justfile just/shared.just _tools-image ext)
@@ -545,8 +594,10 @@ test-ext:
     install -D -m 0644 /dev/stdin "$dir/sx/usr/share/ext-test/Builtin Dark/ theme one " <<< "spaced"
     build EXT_NAME=ext-test EXT_TREE="$dir/sx"
     a=$(sha256sum < "$dir/out/ext-test-1.0.raw")
-    build EXT_NAME=ext-test EXT_TREE="$dir/sx" >/dev/null
-    [[ $(sha256sum < "$dir/out/ext-test-1.0.raw") == "$a" ]] || { echo "test-ext: not reproducible" >&2; exit 1; }
+    build EXT_NAME=ext-test EXT_TREE="$dir/sx" > /dev/null
+    [[ $(sha256sum < "$dir/out/ext-test-1.0.raw") == "$a" ]] || {
+        echo "test-ext: not reproducible" >&2; exit 1
+    }
     mv "$dir/out/ext-test-1.0.raw" "$dir/out/ext-test_1.0_$native.raw"
 
     # a confext, with a unit restarted after each merge
@@ -559,9 +610,11 @@ test-ext:
     install -D -m 0644 /dev/stdin "$dir/px/usr/share/ext-test/extra" <<< "extra"
     build EXT_NAME=ext-pkg EXT_ARCH="$native" EXT_PACKAGES=tree EXT_TREE="$dir/px" EXT_ID=fedora EXT_VERSION_ID=45
     podman tag ghcr.io/defrostediceman/fedora-bootc:45 localhost/ext-test-base:45
-    build EXT_NAME=ext-local EXT_ARCH="$native" EXT_PACKAGES=tree EXT_BASE=localhost/ext-test-base:45 >/dev/null \
-        || { podman rmi localhost/ext-test-base:45 >/dev/null; echo "test-ext: a local base does not build" >&2; exit 1; }
-    podman rmi localhost/ext-test-base:45 >/dev/null
+    build EXT_NAME=ext-local EXT_ARCH="$native" EXT_PACKAGES=tree EXT_BASE=localhost/ext-test-base:45 > /dev/null || {
+        podman rmi localhost/ext-test-base:45 > /dev/null
+        echo "test-ext: a local base does not build" >&2; exit 1
+    }
+    podman rmi localhost/ext-test-base:45 > /dev/null
     refuses "is not in this user's podman storage" build EXT_NAME=bad EXT_ARCH="$native" EXT_PACKAGES=tree EXT_BASE=localhost/ext-test-base:45
 
     # the files of each, as a host reads them
@@ -604,7 +657,7 @@ test-ext:
     refuses "paths with control characters" build EXT_NAME=bad EXT_TREE="$dir/tab"
     install -D -m 4755 /dev/null "$dir/suidtree/usr/bin/x"
     refuses "set EXT_SETUID=1 if they are meant to" build EXT_NAME=bad EXT_TREE="$dir/suidtree"
-    build EXT_NAME=ext-suid EXT_TREE="$dir/suidtree" EXT_SETUID=1 >/dev/null
+    build EXT_NAME=ext-suid EXT_TREE="$dir/suidtree" EXT_SETUID=1 > /dev/null
     install -d -m 0777 "$dir/nonroot/usr/bin"
     podman run --rm --user 1000:1000 --security-opt label=disable -v "$dir/nonroot:/t" {{ fedora_image }} install -m 4755 /dev/null /t/usr/bin/x
     refuses "would become root" build EXT_NAME=bad EXT_TREE="$dir/nonroot" EXT_SETUID=1
@@ -674,23 +727,27 @@ test-ext:
     refuses "the packages install setuid or setgid files" build EXT_NAME=bad EXT_ARCH="$native" EXT_RPMS="$dir/suid"
     refuses "upgrade or remove what the base holds, which a sysext cannot" build EXT_NAME=bad EXT_ARCH="$native" EXT_RPMS="$dir/up"
     # rpm drops the bit, rather than give the file to root
-    build EXT_NAME=ext-sgid EXT_ARCH="$native" EXT_RPMS="$dir/sgid" || { echo "test-ext: the setgid RPM did not build" >&2; exit 1; }
+    build EXT_NAME=ext-sgid EXT_ARCH="$native" EXT_RPMS="$dir/sgid" || {
+        echo "test-ext: the setgid RPM did not build" >&2; exit 1
+    }
     podman run --rm --security-opt label=disable --device /dev/fuse --cap-add SYS_ADMIN -v "$dir/out:/out:ro" -e F="ext-sgid-1.0-$native.raw" \
         "$image" bash -euo pipefail -c '
         off=$(sfdisk --json "/out/$F" | jq ".partitiontable as \$t | \$t.partitions[0].start * \$t.sectorsize")
         mkdir /m
         erofsfuse --offset="$off" "/out/$F" /m >/tmp/fuse.log 2>&1 || { cat /tmp/fuse.log >&2; echo "test-ext: $F does not mount at $off" >&2; exit 1; }
         [[ $(stat -c %a /m/usr/bin/ext-sgid) == 755 ]] || { echo "test-ext: /usr/bin/ext-sgid is $(stat -c %a:%G /m/usr/bin/ext-sgid)" >&2; exit 1; }
-        fusermount3 -u /m' || { echo "test-ext: the setgid image does not check" >&2; exit 1; }
+        fusermount3 -u /m' || {
+            echo "test-ext: the setgid image does not check" >&2; exit 1
+        }
 
     # signed with a key & its certificate, & not twice or with another key
     mkdir "$dir/keys"
     for k in one two; do
-        openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/keys/$k.key" -out "$dir/keys/$k.crt" -days 1 -subj "/CN=ext test $k" 2>/dev/null
+        openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/keys/$k.key" -out "$dir/keys/$k.crt" -days 1 -subj "/CN=ext test $k" 2> /dev/null
     done
     cp "$dir/out/ext-conf-1.0.raw" "$dir/out/ext-conf-other.raw"
     cp "$dir/out/ext-conf-1.0.raw" "$dir/out/ext-conf-unsigned.raw"
-    sign() { env EXT_SIGNING_KEY="$(<"$dir/keys/$1.key")" EXT_CERT="$dir/keys/$2.crt" just --justfile just/shared.just --working-directory . ext-sign "$3"; }
+    sign() { env EXT_SIGNING_KEY="$(< "$dir/keys/$1.key")" EXT_CERT="$dir/keys/$2.crt" just --justfile just/shared.just --working-directory . ext-sign "$3"; }
     for f in "ext-test_1.0_$native.raw" ext-conf-1.0.raw "ext-pkg-1.0-$native.raw"; do sign one one "$dir/out/$f"; done
     sign two two "$dir/out/ext-conf-other.raw"
     refuses "is signed already" sign one one "$dir/out/ext-conf-1.0.raw"
@@ -699,11 +756,11 @@ test-ext:
     refuses "test signing refused" env EXT_SIGN_TEST=1 GITHUB_REF=refs/tags/v1.0.0 ACT=true just --justfile just/shared.just --working-directory . ext-sign "$dir/out/ext-conf-unsigned.raw"
     refuses "test signing refused" env EXT_SIGN_TEST=1 GITHUB_REF=refs/tags/nightly just --justfile just/shared.just --working-directory . ext-sign "$dir/out/ext-conf-unsigned.raw"
     cp "$dir/out/ext-conf-unsigned.raw" "$dir/out/ext-conf-test.raw"
-    env EXT_SIGN_TEST=1 just --justfile just/shared.just --working-directory . ext-sign "$dir/out/ext-conf-test.raw" >/dev/null
+    env EXT_SIGN_TEST=1 just --justfile just/shared.just --working-directory . ext-sign "$dir/out/ext-conf-test.raw" > /dev/null
 
     # as a host merges it: with sudo only
     if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${ACT:-}" != true ]] || [[ "${EXT_TEST_SUDO:-}" == 1 ]]; then
-        podman save -q "$image" | sudo podman load -q >/dev/null
+        podman save -q "$image" | sudo podman load -q > /dev/null
         sudo podman run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$dir/out:/out:ro" -v "$dir/keys/one.crt:/one.crt:ro" \
             -e NATIVE="$native" "$image" bash -euo pipefail -c '
             mkdir -p /run/verity.d /m && cp /one.crt /run/verity.d/
@@ -719,22 +776,27 @@ test-ext:
             [[ $(getfattr -h --absolute-names --only-values -n security.selinux /m/etc/ext-test/hello.conf | tr -d "\0") == system_u:object_r:etc_t:s0 ]]
             systemd-dissect --umount /m
             echo "test-ext: signed images mount under the signed policy; unsigned & other signers do not"'
-        sudo podman rmi -f "$image" >/dev/null
+        sudo podman rmi -f "$image" > /dev/null
     else
         echo "test-ext: not mounted as a host would without sudo: set EXT_TEST_SUDO=1"
     fi
 
     # published, & fetched as stowah fetches it
     registry=ext-test-registry-$$
-    podman run -d --rm --name "$registry" -p 127.0.0.1::5000 {{ registry_image }} >/dev/null
+    podman run -d --rm --name "$registry" -p 127.0.0.1::5000 {{ registry_image }} > /dev/null
     port=$(podman port "$registry" 5000 | cut -d: -f2)
     repo=localhost:$port/test/confext-ext-conf
     publish() {
         local f=$dir/out/ext-conf-1.0.raw
-        if [[ $1 == /* ]]; then f=$1; shift; fi
+        if [[ $1 == /* ]]; then
+            f=$1; shift
+        fi
         env EXT_REPOSITORY="$repo" EXT_TLS_VERIFY=false EXT_CERT="$dir/keys/one.crt" "$@" just --justfile just/shared.just --working-directory . ext-publish "$f"
     }
-    for ((i = 0; i < 30; i++)); do curl -fs "http://localhost:$port/v2/" >/dev/null && break; sleep 1; done
+    for ((i = 0; i < 30; i++)); do
+        curl -fs "http://localhost:$port/v2/" > /dev/null && break
+        sleep 1
+    done
     out=$(publish EXT_PUBLISH_TEST=1 EXT_TAGS="1.0 latest" GITHUB_OUTPUT="$dir/gh-out")
     echo "$out"
     pub=$(sed -n 's/^pub=//p' "$dir/gh-out") digest=$(sed -n 's/^digest=//p' "$dir/gh-out")
@@ -777,7 +839,9 @@ test-mkosi:
     set -euo pipefail
     dir=$(mktemp -d) registry=mkosi-test-registry-$$ base=localhost/mkosi-test-base:$$
     trap 'podman rm -f "$registry" > /dev/null 2>&1 || true; podman rmi -f "$base" > /dev/null 2>&1 || true; rm -rf -- "$dir"' EXIT
-    fail() { echo "test-mkosi: $*" >&2; exit 1; }
+    fail() {
+        echo "test-mkosi: $*" >&2; exit 1
+    }
     cp -r mkosi/example/extensions "$dir"
     ext() { just --justfile mkosi/justfile --working-directory "$dir" "$@"; }
     refuses() {
@@ -796,7 +860,10 @@ test-mkosi:
     podman run -d --rm --name "$registry" -p 127.0.0.1::5000 {{ registry_image }} > /dev/null
     repo=localhost:$(podman port "$registry" 5000 | cut -d: -f2)/test
     export EXT_REGISTRY=$repo
-    for ((i = 0; i < 30; i++)); do curl -fs "http://${repo%/*}/v2/" > /dev/null && break; sleep 1; done
+    for ((i = 0; i < 30; i++)); do
+        curl -fs "http://${repo%/*}/v2/" > /dev/null && break
+        sleep 1
+    done
     ext keygen
     ext each publish
     [[ $(ext each publish | grep -c 'is this image already') == 2 ]] || fail "it published the same image again"
@@ -905,7 +972,9 @@ test-chunk:
     set -euo pipefail
     image=localhost/actions-test-chunk:$$
     trap 'podman rmi -f "$image" > /dev/null 2>&1 || true' EXIT
-    fail() { echo "test-chunk: $*" >&2; exit 1; }
+    fail() {
+        echo "test-chunk: $*" >&2; exit 1
+    }
     just _unsealed-image "$image"
     id() { podman image inspect --format '{{{{.Id}}' "$image"; }
     chunk() { env IMAGE="$image" "$@" just --justfile just/shared.just --working-directory . chunk; }
@@ -927,7 +996,9 @@ test-seal:
     set -euo pipefail
     dir=$(mktemp -d) image=localhost/actions-test-seal:$$
     trap 'podman rmi -f "$image" "$image"-{signed,changed,loose,example} > /dev/null 2>&1 || true; rm -rf -- "$dir"' EXIT
-    fail() { echo "test-seal: $*" >&2; exit 1; }
+    fail() {
+        echo "test-seal: $*" >&2; exit 1
+    }
     refuses() {
         local why=$1 out; shift
         if out=$(env "$@" 2>&1); then fail "accepted: $why"; fi
@@ -980,11 +1051,11 @@ test-seal:
 _unsealed-image name:
     #!/usr/bin/env bash
     set -euo pipefail
-    podman build -q -t "{{ name }}" - > /dev/null << 'EOF'
+    podman build -q -t "{{ name }}" - > /dev/null << 'CONTAINERFILE'
     FROM ghcr.io/defrostediceman/novatron/fedora/server:45
     RUN rm -rf /boot/EFI && mkdir /usr/share/test && cd /usr/share/test && echo test > file && ln -s file link && \
         chown daemon file && chmod 640 file && setcap cap_net_raw=ep file
-    EOF
+    CONTAINERFILE
 
 # Run in CI: module-sign signs a module of Fedora's kernel, from the base image, again with only its new signature,
 # which the certificate verifies; it refuses a compressed module & a key not the certificate's; ext-build packs a
@@ -996,14 +1067,18 @@ test-module:
     trap 'podman unshare rm -rf -- "$dir"' EXIT
     refuses() {
         local why=$1 out; shift
-        if out=$("$@" 2>&1); then echo "test-module: accepted $why" >&2; exit 1; fi
-        grep -q -- "$why" <<<"$out" || { echo "test-module: refused, but not for $why: $out" >&2; exit 1; }
+        if out=$("$@" 2>&1); then
+            echo "test-module: accepted $why" >&2; exit 1
+        fi
+        grep -q -- "$why" <<< "$out" || {
+            echo "test-module: refused, but not for $why: $out" >&2; exit 1
+        }
     }
     sign() { just --justfile just/shared.just --working-directory . module-sign "$@"; }
     build() { env SOURCE_DATE_EPOCH=1700000000 EXT_NAME=mod EXT_VERSION=1 "$@" just --justfile just/shared.just --working-directory . ext-build "$dir/out"; }
     image=$(just --justfile just/shared.just _tools-image ext)
     base=ghcr.io/defrostediceman/fedora-bootc:45
-    podman pull -q "$base" >/dev/null
+    podman pull -q "$base" > /dev/null
     mkdir -p "$dir/packed" "$dir/fedora/usr/lib/modules/test" "$dir/mine/usr/lib/modules/test" "$dir/unsigned/usr/lib/modules/test"
     podman run --rm --security-opt label=disable -v "$dir:/d" "$base" bash -euo pipefail -c '
         m=$(find /usr/lib/modules/*/kernel/drivers/net -name "dummy.ko.xz" | head -1)
@@ -1020,17 +1095,19 @@ test-module:
     refuses "compressed modules" env MODULE_SIGN_TEST=1 just --justfile just/shared.just --working-directory . module-sign "$dir/packed"
     mkdir "$dir/none"
     refuses "no kernel modules" env MODULE_SIGN_TEST=1 just --justfile just/shared.just --working-directory . module-sign "$dir/none"
-    openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/a.key" -outform DER -out "$dir/a.der" -days 1 -subj "/CN=module test a" 2>/dev/null
-    openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/b.key" -out "$dir/b.pem" -days 1 -subj "/CN=module test b" 2>/dev/null
-    refuses "is not the key of the certificate" env MODULE_SIGNING_KEY="$(<"$dir/b.key")" MODULE_CERT="$dir/a.der" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
+    openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/a.key" -outform DER -out "$dir/a.der" -days 1 -subj "/CN=module test a" 2> /dev/null
+    openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$dir/b.key" -out "$dir/b.pem" -days 1 -subj "/CN=module test b" 2> /dev/null
+    refuses "is not the key of the certificate" env MODULE_SIGNING_KEY="$(< "$dir/b.key")" MODULE_CERT="$dir/a.der" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
     refuses "MODULE_SIGNING_KEY is not set" env MODULE_SIGNING_KEY= MODULE_CERT="$dir/a.der" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
     refuses "test signing refused" env MODULE_SIGN_TEST=1 GITHUB_REF=refs/tags/v1.0.0 ACT=true just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
     # Fedora's signature replaced by a DER certificate's key, then by a PEM one's, & again by a key made for the run
-    env MODULE_SIGNING_KEY="$(<"$dir/a.key")" MODULE_CERT="$dir/a.der" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
-    env MODULE_SIGNING_KEY="$(<"$dir/b.key")" MODULE_CERT="$dir/b.pem" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
+    env MODULE_SIGNING_KEY="$(< "$dir/a.key")" MODULE_CERT="$dir/a.der" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
+    env MODULE_SIGNING_KEY="$(< "$dir/b.key")" MODULE_CERT="$dir/b.pem" just --justfile just/shared.just --working-directory . module-sign "$dir/mine"
     a=$(stat -c %s "$dir/mine/usr/lib/modules/test/dummy.ko")
-    env MODULE_SIGNING_KEY="$(<"$dir/b.key")" MODULE_CERT="$dir/b.pem" just --justfile just/shared.just --working-directory . module-sign "$dir/mine" >/dev/null
-    [[ $(stat -c %s "$dir/mine/usr/lib/modules/test/dummy.ko") == "$a" ]] || { echo "test-module: a second signing added a signature" >&2; exit 1; }
+    env MODULE_SIGNING_KEY="$(< "$dir/b.key")" MODULE_CERT="$dir/b.pem" just --justfile just/shared.just --working-directory . module-sign "$dir/mine" > /dev/null
+    [[ $(stat -c %s "$dir/mine/usr/lib/modules/test/dummy.ko") == "$a" ]] || {
+        echo "test-module: a second signing added a signature" >&2; exit 1
+    }
     # as the kernel reads it: the same module_signature as Fedora's, & what the signature covers is the module
     podman run --rm --network=none --security-opt label=disable -v "$dir:/d:ro" "$image" bash -euo pipefail -c '
         {{ _module_sigtail }}
@@ -1044,8 +1121,8 @@ test-module:
         openssl cms -verify -binary -inform DER -in /tmp/sig -content "$u" -certfile /tmp/b.pem -nointern -noverify -purpose any -out /dev/null
         if openssl cms -verify -binary -inform DER -in /tmp/sig -content "$u" -certfile <(openssl x509 -inform DER -in /d/a.der) \
             -nointern -noverify -purpose any -out /dev/null 2>/dev/null; then echo "test-module: verified by another certificate" >&2; exit 1; fi'
-    build EXT_TREE="$dir/fedora" >/dev/null
-    build EXT_TREE="$dir/mine" >/dev/null
+    build EXT_TREE="$dir/fedora" > /dev/null
+    build EXT_TREE="$dir/mine" > /dev/null
     refuses "unsigned kernel modules: sign them with module-sign first: /usr/lib/modules/test/dummy.ko" build EXT_TREE="$dir/unsigned"
     echo "test-module: ok"
 
@@ -1055,15 +1132,22 @@ test-module:
 test-ext-merge image cert:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${ACT:-}" != true ]] || { echo "test-ext-merge changes /usr: GitHub's runners only" >&2; exit 1; }
-    [[ ! -e /usr/bin/ext-test-hello ]] || { echo "test-ext-merge: /usr/bin/ext-test-hello is there already" >&2; exit 1; }
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${ACT:-}" != true ]] || {
+        echo "test-ext-merge changes /usr: GitHub's runners only" >&2; exit 1
+    }
+    [[ ! -e /usr/bin/ext-test-hello ]] || {
+        echo "test-ext-merge: /usr/bin/ext-test-hello is there already" >&2; exit 1
+    }
     systemctl --version | head -n 1
     target=/run/extensions/$(basename "{{ image }}") trusted=/run/verity.d/ext-test.crt
     sudo install -D -m 0644 "{{ image }}" "$target"
     trap 'sudo systemd-sysext unmerge || true; sudo rm -f "$target" "$trusted"' EXIT
     refresh() { sudo SYSTEMD_LOG_LEVEL=debug timeout 120 systemd-sysext refresh > /tmp/ext-merge.log 2>&1; }
     sudo install -D -m 0644 "{{ cert }}" "$trusted"
-    refresh || { tail -n 60 /tmp/ext-merge.log >&2; echo "test-ext-merge: the refresh failed or hung" >&2; exit 1; }
+    refresh || {
+        tail -n 60 /tmp/ext-merge.log >&2
+        echo "test-ext-merge: the refresh failed or hung" >&2; exit 1
+    }
     systemd-sysext status
     [[ $(/usr/bin/ext-test-hello) == ext-test-ok ]]
     echo "test-ext-merge: merged once its certificate is in /run/verity.d"
@@ -1078,20 +1162,25 @@ test-release-tag:
     export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
     unset FLOOR WORKFLOW ACT GITHUB_OUTPUT
     shared() { {{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$t/repo" "$@"; }
-    die() { echo "test-release-tag: $1" >&2; exit 1; }
+    die() {
+        echo "test-release-tag: $1" >&2; exit 1
+    }
     is() { [[ "$2" == "$3" ]] || die "$1: '$2', not '$3'"; }
     commit() { git -C "$t/repo" commit -q --allow-empty -m "$1"; }
     refuses() {
         local why=$1 out; shift
         if out=$("$@" 2>&1); then die "accepted: $why"; fi
-        grep -qF -- "$why" <<<"$out" || die "refused, but not for '$why': $out"
+        grep -qF -- "$why" <<< "$out" || die "refused, but not for '$why': $out"
     }
     # the version after a release at $1 & the messages after it
     next() {
         local from=$1; shift
-        rm -rf "$t/repo"; git init -q -b main "$t/repo"
-        mkdir -p "$t/repo/.github/workflows"; touch "$t/repo/.github/workflows/release.yaml"
-        git -C "$t/repo" add .github; commit "feat: start"
+        rm -rf "$t/repo"
+        git init -q -b main "$t/repo"
+        mkdir -p "$t/repo/.github/workflows"
+        touch "$t/repo/.github/workflows/release.yaml"
+        git -C "$t/repo" add .github
+        commit "feat: start"
         [[ -z "$from" ]] || git -C "$t/repo" tag -a -m "$from" "$from"
         for m in "$@"; do commit "$m"; done
         shared release-next
@@ -1107,21 +1196,29 @@ test-release-tag:
     is "a revert button" "$(next v1.2.3 'Revert "feat: a"')" v1.2.4
     is "nothing to release" "$(next v1.2.3 'ci: a' 'chore: b' 'not conventional')" ""
     is "no commits" "$(next v1.2.3)" ""
-    is "a prerelease is not counted from" "$(next v1.2.3 'feat: a'; git -C "$t/repo" tag -a -m x v1.3.0-rc.1; commit 'fix: b'; shared release-next)" $'v1.3.0\nv1.3.0'
+    is "a prerelease is not counted from" "$(
+        next v1.2.3 'feat: a'
+        git -C "$t/repo" tag -a -m x v1.3.0-rc.1
+        commit 'fix: b'
+        shared release-next
+    )" $'v1.3.0\nv1.3.0'
     refuses "for a first release, give a floor" next ""
     is "a first release" "$(FLOOR=v0.0.0 next "")" v0.1.0
     is "a floor above the last release" "$(FLOOR=v2.0.0 next v1.2.3 'fix: a')" v2.0.1
     is "a floor below it" "$(FLOOR=v1.0.0 next v1.2.3 'fix: a')" v1.2.4
     is "a floor below it, by version" "$(FLOOR=v1.9.0 next v1.10.0 'fix: a')" v1.10.1
-    next v1.3.0 'feat: a' >/dev/null
-    git -C "$t/repo" checkout -q -b hotfix HEAD~1; commit 'fix: b'; git -C "$t/repo" tag -a -m v1.2.4 v1.2.4
-    git -C "$t/repo" checkout -q main; git -C "$t/repo" merge -q --no-edit hotfix
+    next v1.3.0 'feat: a' > /dev/null
+    git -C "$t/repo" checkout -q -b hotfix HEAD~1
+    commit 'fix: b'
+    git -C "$t/repo" tag -a -m v1.2.4 v1.2.4
+    git -C "$t/repo" checkout -q main
+    git -C "$t/repo" merge -q --no-edit hotfix
     is "a lower release merged in" "$(shared release-next)" v1.4.0
-    next v1.2.3 'fix: a' 'fix: b' >/dev/null
+    next v1.2.3 'fix: a' 'fix: b' > /dev/null
     rm -f "$t/repo/.git/objects/$(git -C "$t/repo" rev-parse HEAD~1 | sed 's|^..|&/|')"
-    if shared release-next >/dev/null 2>&1; then die "a broken history was read as nothing to release"; fi
+    if shared release-next > /dev/null 2>&1; then die "a broken history was read as nothing to release"; fi
     refuses "is not vMAJOR.MINOR.PATCH" env FLOOR=1.0 {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-next
-    next v1.2.3 'fix: a' 'fix: b' >/dev/null
+    next v1.2.3 'fix: a' 'fix: b' > /dev/null
     git clone -q --depth 1 "file://$t/repo" "$t/shallow"
     refuses "the history is cut off" {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/shallow" release-next
     for tag in v1.2.3 v1.2.3-rc.1 v0.0.0-x-y.0; do shared release-check-tag "$tag"; done
@@ -1129,7 +1226,7 @@ test-release-tag:
 
     # gh, as far as these recipes use it: it keeps what it is asked, & makes the tag in the repository
     mkdir "$t/bin"
-    cat > "$t/bin/gh" <<'SH'
+    cat > "$t/bin/gh" << 'SH'
     #!/usr/bin/env bash
     set -euo pipefail
     printf '%s\n' "$*" >> "$FAKE/calls"
@@ -1161,69 +1258,105 @@ test-release-tag:
     SH
     chmod +x "$t/bin/gh"
     export PATH="$t/bin:$PATH" FAKE=$t GITHUB_REPOSITORY=o/r GITHUB_OUTPUT=$t/output
-    echo '[{"status":"completed"}]' > "$t/runs"; echo v1.2.3 > "$t/released"
+    echo '[{"status":"completed"}]' > "$t/runs"
+    echo v1.2.3 > "$t/released"
     started() { grep -c '^workflow run' "$t/calls" || true; }
     tag() {
-        : > "$t/calls"; : > "$t/output"
+        : > "$t/calls"
+        : > "$t/output"
         git -C "$t/repo" update-ref refs/remotes/origin/main main
         GITHUB_REF=refs/heads/main GITHUB_SHA=$(git -C "$t/repo" rev-parse HEAD) WORKFLOW=${1-release.yaml} shared release-tag
     }
-    next v1.2.3 'feat: a' >/dev/null
-    tag; is "a new tag" "$(< "$t/output")" tag=v1.3.0
+    next v1.2.3 'feat: a' > /dev/null
+    tag
+    is "a new tag" "$(< "$t/output")" tag=v1.3.0
     is "its type" "$(git -C "$t/repo" cat-file -t v1.3.0)" tag
     is "its commit" "$(git -C "$t/repo" rev-parse 'v1.3.0^{commit}')" "$(git -C "$t/repo" rev-parse HEAD)"
     grep -qx 'workflow run release.yaml --repo o/r --ref v1.3.0' "$t/calls" || die "the release was not started"
-    tag; is "run again, with no release: started" "$(started)" 1
-    echo '[{"status":"completed"},{"status":"queued"}]' > "$t/runs"; tag; is "run again, while it is released: started" "$(started)" 0
-    echo '[]' > "$t/runs"; echo v1.3.0 > "$t/released"; tag; is "run again, released: started" "$(started)" 0
-    : > "$t/released"; echo v1.3.0 > "$t/drafts"; tag; is "run again, a draft left: started" "$(started)" 1
-    rm "$t/drafts"; touch "$t/down"; refuses "looking for the release of v1.3.0: HTTP 502" tag
+    tag
+    is "run again, with no release: started" "$(started)" 1
+    echo '[{"status":"completed"},{"status":"queued"}]' > "$t/runs"
+    tag
+    is "run again, while it is released: started" "$(started)" 0
+    echo '[]' > "$t/runs"
+    echo v1.3.0 > "$t/released"
+    tag
+    is "run again, released: started" "$(started)" 0
+    : > "$t/released"
+    echo v1.3.0 > "$t/drafts"
+    tag
+    is "run again, a draft left: started" "$(started)" 1
+    rm "$t/drafts"
+    touch "$t/down"
+    refuses "looking for the release of v1.3.0: HTTP 502" tag
     is "run again, GitHub failing: started" "$(started)" 0
     rm "$t/down"
     for other in v2 v1.2.9 v1.4.0-rc.1; do git -C "$t/repo" tag -a -m x "$other"; done
-    tag; is "several tags here: the highest final release" "$(< "$t/output")" tag=v1.3.0
-    git -C "$t/repo" tag -d v2 v1.2.9 v1.4.0-rc.1 >/dev/null
-    tag ""; is "a tag here, only tagging" "$(< "$t/output") $(< "$t/calls")" "tag=v1.3.0 "
-    commit 'docs: b'; tag; is "nothing to release: output" "$(< "$t/output")" ""
+    tag
+    is "several tags here: the highest final release" "$(< "$t/output")" tag=v1.3.0
+    git -C "$t/repo" tag -d v2 v1.2.9 v1.4.0-rc.1 > /dev/null
+    tag ""
+    is "a tag here, only tagging" "$(< "$t/output") $(< "$t/calls")" "tag=v1.3.0 "
+    commit 'docs: b'
+    tag
+    is "nothing to release: output" "$(< "$t/output")" ""
     is "nothing to release: calls" "$(< "$t/calls")" ""
-    commit 'fix: b'; commit 'fix: c'; tag ""; is "only tagged" "$(< "$t/output")" tag=v1.3.1
+    commit 'fix: b'
+    commit 'fix: c'
+    tag ""
+    is "only tagged" "$(< "$t/output")" tag=v1.3.1
     is "only tagged: started" "$(started)" 0
-    git -C "$t/repo" checkout -q --detach HEAD~1; tag; is "an older push run again: calls" "$(< "$t/calls")" ""
+    git -C "$t/repo" checkout -q --detach HEAD~1
+    tag
+    is "an older push run again: calls" "$(< "$t/calls")" ""
     is "an older push run again: output" "$(< "$t/output")" ""
     git -C "$t/repo" checkout -q main
     commit 'fix: d'
     # a higher release on a branch that is not main's counts for nothing
-    git -C "$t/repo" checkout -q -b other; commit 'feat: e'; git -C "$t/repo" tag -a -m v5.0.0 v5.0.0
-    git -C "$t/repo" checkout -q main; tag ""; is "a release on another branch" "$(< "$t/output")" tag=v1.3.2
-    git -C "$t/repo" tag -d v5.0.0 v1.3.2 >/dev/null
+    git -C "$t/repo" checkout -q -b other
+    commit 'feat: e'
+    git -C "$t/repo" tag -a -m v5.0.0 v5.0.0
+    git -C "$t/repo" checkout -q main
+    tag ""
+    is "a release on another branch" "$(< "$t/output")" tag=v1.3.2
+    git -C "$t/repo" tag -d v5.0.0 v1.3.2 > /dev/null
     refuses "only main is released" env GITHUB_REF=refs/heads/x GITHUB_SHA=x {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
     refuses "is checked out, not the" env GITHUB_REF=refs/heads/main GITHUB_SHA=x {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
     refuses "there is no .github/workflows/release.yml here" env GITHUB_REF=refs/heads/main WORKFLOW=release.yml {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
     refuses "is no workflow file's name" env WORKFLOW=--repo=x {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" release-tag
-    : > "$t/calls"; ACT=true shared release-tag | grep -qx 'release-tag: under act: would release v1.3.2' || die "under act"
+    : > "$t/calls"
+    ACT=true shared release-tag | grep -qx 'release-tag: under act: would release v1.3.2' || die "under act"
     is "under act: calls" "$(< "$t/calls")" ""
 
     git -C "$t/repo" update-ref refs/remotes/origin/main main
     verify() { GITHUB_REF=refs/$1 GITHUB_SHA=$(git -C "$t/repo" rev-parse "${2:-$1}^{commit}") shared verify-tag; }
-    : > "$t/output"; verify tags/v1.3.0
+    : > "$t/output"
+    verify tags/v1.3.0
     is "a verified tag" "$(< "$t/output")" "tag=v1.3.0"$'\n'"commit=$(git -C "$t/repo" rev-parse 'v1.3.0^{commit}')"
     refuses "not on a tag" verify heads/main
     refuses "does not name" verify tags/v1.3.0 heads/main
-    touch "$t/down"; refuses "HTTP 502" verify tags/v1.3.0; rm "$t/down"
+    touch "$t/down"
+    refuses "HTTP 502" verify tags/v1.3.0
+    rm "$t/down"
     git -C "$t/repo" update-ref refs/tags/v1.5.0 "$(git -C "$t/repo" rev-parse refs/tags/v1.3.0)"
     refuses "does not name" verify tags/v1.5.0
     git -C "$t/repo" tag -a -m v1.6.0 v1.6.0 'HEAD^{tree}'
     refuses "does not name" env GITHUB_REF=refs/tags/v1.6.0 GITHUB_SHA="$(git -C "$t/repo" rev-parse 'HEAD^{tree}')" \
         {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/repo" verify-tag
-    git -C "$t/repo" tag v1.4.0; refuses "is not an annotated tag" verify tags/v1.4.0
-    git -C "$t/repo" tag -a -m x vnext; refuses "is not vMAJOR.MINOR.PATCH" verify tags/vnext
-    git -C "$t/repo" checkout -q -b side; commit 'feat: e'; git -C "$t/repo" tag -a -m v2.0.0 v2.0.0
+    git -C "$t/repo" tag v1.4.0
+    refuses "is not an annotated tag" verify tags/v1.4.0
+    git -C "$t/repo" tag -a -m x vnext
+    refuses "is not vMAJOR.MINOR.PATCH" verify tags/vnext
+    git -C "$t/repo" checkout -q -b side
+    commit 'feat: e'
+    git -C "$t/repo" tag -a -m v2.0.0 v2.0.0
     refuses "is not on main" verify tags/v2.0.0
     # a tag named as the branch is found before it
     git -C "$t/repo" tag -a -m x origin/main
     refuses "is not on main" verify tags/v2.0.0
-    git -C "$t/repo" tag -d origin/main >/dev/null
-    git -C "$t/repo" update-ref -d refs/remotes/origin/main; refuses "fetch-depth 0" verify tags/v1.3.0
+    git -C "$t/repo" tag -d origin/main > /dev/null
+    git -C "$t/repo" update-ref -d refs/remotes/origin/main
+    refuses "fetch-depth 0" verify tags/v1.3.0
     echo "test-release-tag: ok"
 
 # Run in CI: a release's files are handed on, summed, signed with a key made for the run, drafted &
@@ -1238,47 +1371,82 @@ test-release-files:
     export GITHUB_REPOSITORY=o/r GITHUB_OUTPUT=$t/output
     just=({{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$t/repo")
     shared() { "${just[@]}" "$@"; }
-    die() { echo "test-release-files: $1" >&2; exit 1; }
+    die() {
+        echo "test-release-files: $1" >&2; exit 1
+    }
     is() { [[ "$2" == "$3" ]] || die "$1: '$2', not '$3'"; }
     refuses() {
         local why=$1 out; shift
         if out=$("$@" 2>&1); then die "accepted: $why"; fi
-        grep -qF -- "$why" <<<"$out" || die "refused, but not for '$why': $out"
+        grep -qF -- "$why" <<< "$out" || die "refused, but not for '$why': $out"
     }
     git init -q -b main "$t/repo"
     commit() { git -C "$t/repo" commit -q --allow-empty -m "$1"; }
     tag() { git -C "$t/repo" tag -a -m "$1" "$1"; }
 
     # handed from the build to the signing job
-    fresh() { rm -rf "$t/d"; mkdir "$t/d"; echo one > "$t/d/tool-linux-amd64"; echo two > "$t/d/tool-1.0-rc.1-1.x86_64.rpm"; }
-    fresh; : > "$t/output"; shared release-hash "$t/d" >/dev/null
-    sums=$(sed '1d;$d' "$t/output"); is "sums" "$(wc -l <<<"$sums")" 2
+    fresh() {
+        rm -rf "$t/d"
+        mkdir "$t/d"
+        echo one > "$t/d/tool-linux-amd64"
+        echo two > "$t/d/tool-1.0-rc.1-1.x86_64.rpm"
+    }
+    fresh
+    : > "$t/output"
+    shared release-hash "$t/d" > /dev/null
+    sums=$(sed '1d;$d' "$t/output")
+    is "sums" "$(wc -l <<< "$sums")" 2
     SUMS=$sums shared release-recheck "$t/d"
-    echo x >> "$t/d/tool-linux-amd64"; refuses "has changed" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
-    fresh; touch "$t/d/more"; refuses "does not hold the files it should" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
-    fresh; rm "$t/d/tool-linux-amd64"; refuses "does not hold the files it should" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    echo x >> "$t/d/tool-linux-amd64"
+    refuses "has changed" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    fresh
+    touch "$t/d/more"
+    refuses "does not hold the files it should" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
+    fresh
+    rm "$t/d/tool-linux-amd64"
+    refuses "does not hold the files it should" env SUMS="$sums" "${just[@]}" release-recheck "$t/d"
     refuses "SUMS is not set" env SUMS= "${just[@]}" release-recheck "$t/d"
-    fresh; ln -s /etc/passwd "$t/d/link"; refuses "no plain file" shared release-hash "$t/d"
-    fresh; mkdir "$t/d/sub"; refuses "no plain file" shared release-hash "$t/d"
-    for name in "a b" "-rf" $'a\nb' '$(id)' .hidden 'a~b' a..b a. a:b 'a#b'; do fresh; touch -- "$t/d/$name"; refuses "no plain file" shared release-hash "$t/d"; done
-    for name in SHA256SUMS SHA256SUMS.gpg x.sigstore.json x-provenance; do fresh; touch "$t/d/$name"; refuses "signing writes these" shared release-hash "$t/d"; done
-    rm -rf "$t/d"; mkdir "$t/d"; refuses "is empty" shared release-hash "$t/d"
+    fresh
+    ln -s /etc/passwd "$t/d/link"
+    refuses "no plain file" shared release-hash "$t/d"
+    fresh
+    mkdir "$t/d/sub"
+    refuses "no plain file" shared release-hash "$t/d"
+    for name in "a b" "-rf" $'a\nb' '$(id)' .hidden 'a~b' a..b a. a:b 'a#b'; do
+        fresh
+        touch -- "$t/d/$name"
+        refuses "no plain file" shared release-hash "$t/d"
+    done
+    for name in SHA256SUMS SHA256SUMS.gpg x.sigstore.json x-provenance; do
+        fresh
+        touch "$t/d/$name"
+        refuses "signing writes these" shared release-hash "$t/d"
+    done
+    rm -rf "$t/d"
+    mkdir "$t/d"
+    refuses "is empty" shared release-hash "$t/d"
 
     # sums of the build's own, which signing an RPM makes wrong, in any format
-    sums() { ( cd "$t/d" && SUMS=$(sha256sum -- *) && echo signed >> tool-1.0-rc.1-1.x86_64.rpm && export SUMS && RELEASE_SIGN_TEST=1 "${just[@]}" release-sums "$t/d" ); }
+    sums() { (cd "$t/d" && SUMS=$(sha256sum -- *) && echo signed >> tool-1.0-rc.1-1.x86_64.rpm && export SUMS && RELEASE_SIGN_TEST=1 "${just[@]}" release-sums "$t/d"); }
     for format in 'sha256sum *' 'sha256sum --tag *' 'sha256sum * | tr a-f A-F' 'sha256sum *.rpm | cut -d" " -f1' 'sha256sum * | sed "s/$/\r/"'; do
-        fresh; ( cd "$t/d" && eval "$format" > "$t/own" ); cp "$t/own" "$t/d/own.txt"
+        fresh
+        (cd "$t/d" && eval "$format" > "$t/own")
+        cp "$t/own" "$t/d/own.txt"
         refuses "holds the sum tool-1.0-rc.1-1.x86_64.rpm had before" sums
     done
-    fresh; ( cd "$t/d" && sha256sum tool-linux-amd64 > own.txt ); sums >/dev/null
+    fresh
+    (cd "$t/d" && sha256sum tool-linux-amd64 > own.txt)
+    sums > /dev/null
     is "the sums of what is signed" "$(cd "$t/d" && sha256sum -c --quiet SHA256SUMS && wc -l < SHA256SUMS)" 3
 
     unsigned() { SUMS=$(cd "$t/d" && sha256sum -- *) RELEASE_UNSIGNED=1 "${just[@]}" release-sums "$t/d"; }
 
     # signed
     test=(env RELEASE_SIGN_TEST=1 "${just[@]}")
-    fresh; refuses "no SHA256SUMS" "${test[@]}" release-sign "$t/d"
-    unsigned >/dev/null; refuses "there already" unsigned
+    fresh
+    refuses "no SHA256SUMS" "${test[@]}" release-sign "$t/d"
+    unsigned > /dev/null
+    refuses "there already" unsigned
     refuses "test signing refused" env GITHUB_REF=refs/tags/v1.0.0 "${test[@]}" release-sign "$t/d"
     refuses "not on a tag" env GITHUB_REF=refs/heads/main "${just[@]}" release-sign "$t/d"
     refuses "WORKFLOW_REF is not set" env GITHUB_REF=refs/tags/v1.0.0 "${just[@]}" release-sign "$t/d"
@@ -1292,12 +1460,15 @@ test-release-files:
     refuses "not exactly a release's files" shared release-files "$t/d"
     refuses "not exactly a release's files" env RELEASE_UNSIGNED=1 "${just[@]}" release-files "$t/d"
     # one that came after the sums is refused before anything is signed
-    fresh; unsigned >/dev/null; touch "$t/d/more"; refuses "not exactly a release's files" "${test[@]}" release-sign "$t/d"
+    fresh
+    unsigned > /dev/null
+    touch "$t/d/more"
+    refuses "not exactly a release's files" "${test[@]}" release-sign "$t/d"
     is "signed" "$(cd "$t/d" && ls | grep -c sigstore || true)" 0
 
     # signed as in a release, by a stand-in for podman that keeps what cosign is asked
     mkdir "$t/cosign"
-    cat > "$t/cosign/podman" <<'SH'
+    cat > "$t/cosign/podman" << 'SH'
     #!/usr/bin/env bash
     set -euo pipefail
     dir=$(printf '%s\n' "$@" | sed -nE 's/^(.*):\/release(:ro)?$/\1/p')
@@ -1312,14 +1483,19 @@ test-release-files:
     chmod +x "$t/cosign/podman"
     echo '{}' > "$t/bundle"
     keyless=(env PATH="$t/cosign:$PATH" FAKE="$t" GITHUB_REF=refs/tags/v1.1.0 WORKFLOW_REF=w/a/.github/workflows/release.yaml@refs/heads/main PROVENANCE="$t/bundle" "${just[@]}")
-    fresh; unsigned >/dev/null; : > "$t/output"; "${keyless[@]}" release-sign "$t/d"
+    fresh
+    unsigned > /dev/null
+    : > "$t/output"
+    "${keyless[@]}" release-sign "$t/d"
     # the last it gave: a job's output is the last of its name
     final=$(awk '/^sums<</ {s = ""; on = 1; next} /^END_OF_SUMS$/ {on = 0} on {s = s $0 "\n"} END {printf "%s", s}' "$t/output")
     # before any of it is public, the RPMs' own signatures
-    cp -r "$t/d" "$t/rpms"; rm "$t/rpms/SHA256SUMS" "$t/rpms/"*.sigstore.json
-    SUMS=$(cd "$t/rpms" && sha256sum -- *) "${keyless[@]}" release-sums "$t/rpms" >/dev/null
+    cp -r "$t/d" "$t/rpms"
+    rm "$t/rpms/SHA256SUMS" "$t/rpms/"*.sigstore.json
+    SUMS=$(cd "$t/rpms" && sha256sum -- *) "${keyless[@]}" release-sums "$t/rpms" > /dev/null
     grep -qF "$t/rpms:/rpms:ro" "$t/rpm.log" || die "the RPMs' own signatures were not looked at"
-    rm "$t/rpms/SHA256SUMS"; touch "$t/unsigned"
+    rm "$t/rpms/SHA256SUMS"
+    touch "$t/unsigned"
     refuses "not signed by the published key" env SUMS="$(cd "$t/rpms" && sha256sum -- *)" "${keyless[@]}" release-sums "$t/rpms"
     [[ ! -e "$t/rpms/SHA256SUMS" ]] || die "sums of an RPM that is not signed"
     rm "$t/unsigned"
@@ -1328,34 +1504,52 @@ test-release-files:
     for f in SHA256SUMS tool-1.0-rc.1-1.x86_64.rpm tool-linux-amd64; do
         grep -qxF -- "sign-blob --yes --bundle $f.sigstore.json $f" "$t/cosign.log" || die "$f was not signed"
         grep -qxF -- "verify-blob $pins --bundle $f.sigstore.json $f" "$t/cosign.log" || die "$f was not verified: $(< "$t/cosign.log")"
-        [[ "$f" == SHA256SUMS ]] || grep -qxF -- "verify-blob-attestation $pins --type slsaprovenance1 --bundle r-v1.1.0-provenance.sigstore.json $f" "$t/cosign.log" \
-            || die "the provenance of $f was not verified"
+        [[ "$f" == SHA256SUMS ]] || grep -qxF -- "verify-blob-attestation $pins --type slsaprovenance1 --bundle r-v1.1.0-provenance.sigstore.json $f" "$t/cosign.log" ||
+            die "the provenance of $f was not verified"
     done
     # under act a tag's run is a dry run
-    cp -r "$t/d" "$t/act"; rm "$t/act/"*.sigstore.json
-    ACT=true RELEASE_SIGN_TEST=1 GITHUB_OUTPUT='' "${keyless[@]}" release-sign "$t/act" >/dev/null || die "no test signing under act"
-    cp -r "$t/d" "$t/two"; echo garbage > "$t/two/zz-provenance.sigstore.json"
+    cp -r "$t/d" "$t/act"
+    rm "$t/act/"*.sigstore.json
+    ACT=true RELEASE_SIGN_TEST=1 GITHUB_OUTPUT='' "${keyless[@]}" release-sign "$t/act" > /dev/null || die "no test signing under act"
+    cp -r "$t/d" "$t/two"
+    echo garbage > "$t/two/zz-provenance.sigstore.json"
     refuses "not exactly a release's files" "${keyless[@]}" release-verify "$t/two"
-    rm "$t/two/zz-provenance.sigstore.json"; mv "$t/two/r-v1.1.0-provenance.sigstore.json" "$t/two/r-v1.0.0-provenance.sigstore.json"
-    "${keyless[@]}" release-verify "$t/two" >/dev/null; grep -q r-v1.0.0-provenance "$t/cosign.log" && die "another release's provenance was read"
+    rm "$t/two/zz-provenance.sigstore.json"
+    mv "$t/two/r-v1.1.0-provenance.sigstore.json" "$t/two/r-v1.0.0-provenance.sigstore.json"
+    "${keyless[@]}" release-verify "$t/two" > /dev/null
+    grep -q r-v1.0.0-provenance "$t/cosign.log" && die "another release's provenance was read"
     # a bundle named from the working directory
-    cp "$t/bundle" "$t/repo/bundle"; cp -r "$t/act" "$t/relative"; rm "$t/relative/"*.sigstore.json
-    GITHUB_OUTPUT='' "${keyless[@]::6}" PROVENANCE=bundle "${keyless[@]:6}" release-sign "$t/relative" >/dev/null; rm "$t/repo/bundle"
-    echo tool-linux-amd64 > "$t/bad"; refuses "bad signature" "${keyless[@]}" release-verify "$t/d"; rm "$t/bad"
-    touch "$t/d/more"; refuses "not exactly a release's files" shared release-files "$t/d"; rm "$t/d/more"
-    cp -r "$t/d" "$t/changed"; echo x >> "$t/changed/tool-linux-amd64"; refuses "FAILED" shared release-files "$t/changed"
+    cp "$t/bundle" "$t/repo/bundle"
+    cp -r "$t/act" "$t/relative"
+    rm "$t/relative/"*.sigstore.json
+    GITHUB_OUTPUT='' "${keyless[@]::6}" PROVENANCE=bundle "${keyless[@]:6}" release-sign "$t/relative" > /dev/null
+    rm "$t/repo/bundle"
+    echo tool-linux-amd64 > "$t/bad"
+    refuses "bad signature" "${keyless[@]}" release-verify "$t/d"
+    rm "$t/bad"
+    touch "$t/d/more"
+    refuses "not exactly a release's files" shared release-files "$t/d"
+    rm "$t/d/more"
+    cp -r "$t/d" "$t/changed"
+    echo x >> "$t/changed/tool-linux-amd64"
+    refuses "FAILED" shared release-files "$t/changed"
 
     # the notes: titles only, since the last final release
-    commit "feat: one"; tag v1.0.0; commit "feat: two"; tag v1.1.0-rc.1; commit $'fix: three\n\nbody'; tag v1.1.0
+    commit "feat: one"
+    tag v1.0.0
+    commit "feat: two"
+    tag v1.1.0-rc.1
+    commit $'fix: three\n\nbody'
+    tag v1.1.0
     is "notes" "$(shared release-notes v1.1.0)" $'* fix: three\n* feat: two\n\n**Full changelog**: https://github.com/o/r/compare/v1.0.0...v1.1.0'
     is "the first release's notes" "$(shared release-notes v1.0.0)" "* feat: one"
     refuses "no tag v9.0.0 here" shared release-notes v9.0.0
-    git clone -q --depth 1 --branch v1.1.0 "file://$t/repo" "$t/shallow" 2>/dev/null
+    git clone -q --depth 1 --branch v1.1.0 "file://$t/repo" "$t/shallow" 2> /dev/null
     refuses "the history is cut off" {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/shallow" release-notes v1.1.0
 
     # drafted & published, against GitHub's releases as JSON in a file
     mkdir "$t/bin"
-    cat > "$t/bin/gh" <<'SH'
+    cat > "$t/bin/gh" << 'SH'
     #!/usr/bin/env bash
     set -euo pipefail
     [[ ! -e "$FAKE/down" ]] || { echo "HTTP 502" >&2; exit 1; }
@@ -1379,22 +1573,35 @@ test-release-files:
     SH
     chmod +x "$t/bin/gh"
     export PATH="$t/bin:$PATH" FAKE=$t
-    GITHUB_SHA=$(git -C "$t/repo" rev-parse HEAD); export GITHUB_SHA
-    echo "$GITHUB_SHA" > "$t/commit"; echo '[]' > "$t/releases"; : > "$t/calls"
-    SUMS=$(cd "$t/d" && sha256sum -- *); export SUMS
+    GITHUB_SHA=$(git -C "$t/repo" rev-parse HEAD)
+    export GITHUB_SHA
+    echo "$GITHUB_SHA" > "$t/commit"
+    echo '[]' > "$t/releases"
+    : > "$t/calls"
+    SUMS=$(cd "$t/d" && sha256sum -- *)
+    export SUMS
     is "the signing job's sums" "$final" "$SUMS"
-    on() { local ref=$1; shift; env GITHUB_REF="refs/$ref" "${just[@]}" "$@"; }
+    on() {
+        local ref=$1; shift
+        env GITHUB_REF="refs/$ref" "${just[@]}" "$@"
+    }
     state() { jq -c '[.[] | [.id, .tag_name, .draft, .prerelease, (.assets | length)]]' "$t/releases"; }
     # before any of it
     ref=w/a/.github/workflows/release.yaml@refs/heads/main
-    start() { : > "$t/output"; JOB="{\"workflow_ref\": \"${2-$ref}\"}" WORKFLOW_REF=$ref on "tags/$1" release-start >/dev/null && cat "$t/output"; }
+    start() {
+        : > "$t/output"
+        JOB="{\"workflow_ref\": \"${2-$ref}\"}" WORKFLOW_REF=$ref on "tags/$1" release-start > /dev/null && cat "$t/output"
+    }
     zeros=0000000000000000000000000000000000000000
     is "what follows the last release" "$(start v1.1.0)" "from=$(git -C "$t/repo" rev-parse 'v1.0.0^{commit}')"
     is "a prerelease" "$(start v1.1.0-rc.1)" "from=$(git -C "$t/repo" rev-parse 'v1.0.0^{commit}')"
     is "the first release" "$(start v1.0.0)" "from=$zeros"
-    git -C "$t/repo" tag -a -m x v0.9.0 'v1.0.0^{commit}'; commit "fix: four"; tag v1.1.1
+    git -C "$t/repo" tag -a -m x v0.9.0 'v1.0.0^{commit}'
+    commit "fix: four"
+    tag v1.1.1
     is "the highest of several" "$(start v1.1.1)" "from=$(git -C "$t/repo" rev-parse 'v1.1.0^{commit}')"
-    git -C "$t/repo" tag -d v1.1.1 v0.9.0 >/dev/null; git -C "$t/repo" reset -q --hard HEAD~1
+    git -C "$t/repo" tag -d v1.1.1 v0.9.0 > /dev/null
+    git -C "$t/repo" reset -q --hard HEAD~1
     for called in w/a/.github/workflows/release.yaml@refs/heads/x w/a/.github/workflows/release.yaml@refs/tags/v1 x/a/.github/workflows/release.yaml@refs/heads/main; do
         refuses "call it as $ref" start v1.1.0 "$called"
     done
@@ -1402,44 +1609,64 @@ test-release-files:
     refuses "not on a tag" env JOB='{}' WORKFLOW_REF=$ref GITHUB_REF=refs/heads/main "${just[@]}" release-start
     refuses "the history is cut off" env JOB="{\"workflow_ref\": \"$ref\"}" WORKFLOW_REF=$ref GITHUB_REF=refs/tags/v1.1.0 \
         {{ quote(just_executable()) }} --justfile just/shared.just --working-directory "$t/shallow" release-start
-    echo '[{"id": 1, "tag_name": "v1.1.0", "draft": true}]' > "$t/releases"; start v1.1.0 >/dev/null
-    echo '[{"id": 1, "tag_name": "v1.1.0", "draft": false}]' > "$t/releases"; refuses "is published already" start v1.1.0
+    echo '[{"id": 1, "tag_name": "v1.1.0", "draft": true}]' > "$t/releases"
+    start v1.1.0 > /dev/null
+    echo '[{"id": 1, "tag_name": "v1.1.0", "draft": false}]' > "$t/releases"
+    refuses "is published already" start v1.1.0
     echo '[]' > "$t/releases"
     refuses "not on a tag" on heads/main release-draft "$t/d"
     refuses "is not vMAJOR.MINOR.PATCH" on tags/v1 release-draft "$t/d"
     refuses "SUMS is not set" env SUMS= GITHUB_REF=refs/tags/v1.1.0 "${just[@]}" release-draft "$t/d"
     # what was signed, put in place of again, with sums & signatures that agree with each other
-    cp -r "$t/d" "$t/swapped"; echo x > "$t/swapped/tool-linux-amd64"
-    ( cd "$t/swapped" && sha256sum tool-1.0-rc.1-1.x86_64.rpm tool-linux-amd64 > SHA256SUMS )
-    shared release-files "$t/swapped" >/dev/null; refuses "has changed" on tags/v1.1.0 release-draft "$t/swapped"
-    mkdir "$t/unsigned"; cp "$t/d/tool-linux-amd64" "$t/d/SHA256SUMS" "$t/unsigned"
+    cp -r "$t/d" "$t/swapped"
+    echo x > "$t/swapped/tool-linux-amd64"
+    (cd "$t/swapped" && sha256sum tool-1.0-rc.1-1.x86_64.rpm tool-linux-amd64 > SHA256SUMS)
+    shared release-files "$t/swapped" > /dev/null
+    refuses "has changed" on tags/v1.1.0 release-draft "$t/swapped"
+    mkdir "$t/unsigned"
+    cp "$t/d/tool-linux-amd64" "$t/d/SHA256SUMS" "$t/unsigned"
     refuses "not exactly a release's files" env SUMS="$(cd "$t/unsigned" && sha256sum -- *)" GITHUB_REF=refs/tags/v1.1.0 "${just[@]}" release-draft "$t/unsigned"
-    echo 0000 > "$t/commit"; refuses "now names 0000" on tags/v1.1.0 release-draft "$t/d"
-    refuses "now names 0000" on tags/v1.1.0 release-promote; echo "$GITHUB_SHA" > "$t/commit"
+    echo 0000 > "$t/commit"
+    refuses "now names 0000" on tags/v1.1.0 release-draft "$t/d"
+    refuses "now names 0000" on tags/v1.1.0 release-promote
+    echo "$GITHUB_SHA" > "$t/commit"
     refuses "is not vMAJOR.MINOR.PATCH" on tags/v1 release-promote
-    touch "$t/down"; refuses "HTTP 502" on tags/v1.1.0 release-draft "$t/d"; rm "$t/down"
+    touch "$t/down"
+    refuses "HTTP 502" on tags/v1.1.0 release-draft "$t/d"
+    rm "$t/down"
     refuses "has no draft" on tags/v1.1.0 release-promote
     ACT=true on heads/main release-draft "$t/d" | grep -q "under act" || die "drafted under act"
     ACT=true on heads/main release-promote | grep -q "under act" || die "published under act"
     is "so far: calls" "$(< "$t/calls")" ""
-    on tags/v1.1.0 release-draft "$t/d"; is "a draft" "$(state)" '[[1,"v1.1.0",true,false,7]]'
-    on tags/v1.1.0 release-draft "$t/d"; is "a draft left is replaced" "$(grep -c DELETE "$t/calls") $(state)" '1 [[1,"v1.1.0",true,false,7]]'
+    on tags/v1.1.0 release-draft "$t/d"
+    is "a draft" "$(state)" '[[1,"v1.1.0",true,false,7]]'
+    on tags/v1.1.0 release-draft "$t/d"
+    is "a draft left is replaced" "$(grep -c DELETE "$t/calls") $(state)" '1 [[1,"v1.1.0",true,false,7]]'
     # an upload that failed, or a file changed since
     cp "$t/releases" "$t/whole"
     for broken in '.[0].assets[0].state = "starter"' 'del(.[0].assets[0])' '.[0].assets[0].digest = "sha256:0"' '.[0].assets += [{name: "x", digest: "sha256:0", state: "uploaded"}]'; do
-        jq "$broken" "$t/whole" > "$t/releases"; refuses "does not hold the files that were signed" on tags/v1.1.0 release-promote
+        jq "$broken" "$t/whole" > "$t/releases"
+        refuses "does not hold the files that were signed" on tags/v1.1.0 release-promote
     done
-    jq '. + [.[0] | .id = 2]' "$t/whole" > "$t/releases"; refuses "more than one release" on tags/v1.1.0 release-promote
-    cp "$t/whole" "$t/releases"; on tags/v1.1.0 release-promote; is "published" "$(state)" '[[1,"v1.1.0",false,false,7]]'
-    : > "$t/calls"; on tags/v1.1.0 release-promote; refuses "is published already" on tags/v1.1.0 release-draft "$t/d"
+    jq '. + [.[0] | .id = 2]' "$t/whole" > "$t/releases"
+    refuses "more than one release" on tags/v1.1.0 release-promote
+    cp "$t/whole" "$t/releases"
+    on tags/v1.1.0 release-promote
+    is "published" "$(state)" '[[1,"v1.1.0",false,false,7]]'
+    : > "$t/calls"
+    on tags/v1.1.0 release-promote
+    refuses "is published already" on tags/v1.1.0 release-draft "$t/d"
     is "published already: calls" "$(< "$t/calls")" ""
-    on tags/v1.1.0-rc.1 release-draft "$t/d"; is "a prerelease" "$(state)" '[[1,"v1.1.0",false,false,7],[2,"v1.1.0-rc.1",true,true,7]]'
+    on tags/v1.1.0-rc.1 release-draft "$t/d"
+    is "a prerelease" "$(state)" '[[1,"v1.1.0",false,false,7],[2,"v1.1.0-rc.1",true,true,7]]'
     # with these published: is it the latest
     latest() {
-        local tag=$1; shift; : > "$t/calls"
+        local tag=$1; shift
+        : > "$t/calls"
         jq --arg tag "$tag" '[.[0] | .id = 1 | .tag_name = $tag | .draft = true] + [$ARGS.positional | to_entries[] | {id: (.key + 2), tag_name: .value, draft: false, prerelease: (.value | contains("-"))}]
             + [{id: 99, tag_name: "v99.0.0", draft: true, prerelease: false}]' "$t/whole" --args "$@" > "$t/releases"
-        on "tags/$tag" release-promote >/dev/null; sed 's/.*make_latest=//' "$t/calls"
+        on "tags/$tag" release-promote > /dev/null
+        sed 's/.*make_latest=//' "$t/calls"
     }
     is "the highest" "$(latest v1.10.0 v1.9.0)" true
     is "the first" "$(latest v1.0.0)" true
@@ -1457,7 +1684,10 @@ test-release-verify:
     repo=defrostediceman/spawnah tag=v0.9.1
     get() { curl -fsSL --retry 3 -o "$d/$1" "https://github.com/$repo/releases/download/$tag/$1"; }
     get SHA256SUMS
-    for f in SHA256SUMS $(awk '{print $2}' "$d/SHA256SUMS"); do [[ "$f" == SHA256SUMS ]] || get "$f"; get "$f.sigstore.json"; done
+    for f in SHA256SUMS $(awk '{print $2}' "$d/SHA256SUMS"); do
+        [[ "$f" == SHA256SUMS ]] || get "$f"
+        get "$f.sigstore.json"
+    done
     get "spawnah-$tag-provenance.sigstore.json"
     verify() {
         env GITHUB_REPOSITORY=$repo GITHUB_REF=refs/tags/$tag WORKFLOW_REF=$repo/.github/workflows/release.yml@refs/tags/$tag GITHUB_OUTPUT= "$@" \
@@ -1465,8 +1695,12 @@ test-release-verify:
     }
     refuses() {
         local why=$1 out; shift
-        if out=$(verify "$@" 2>&1); then echo "test-release-verify: accepted $*" >&2; exit 1; fi
-        grep -qF -- "$why" <<<"$out" || { echo "test-release-verify: refused, but not for '$why': $out" >&2; exit 1; }
+        if out=$(verify "$@" 2>&1); then
+            echo "test-release-verify: accepted $*" >&2; exit 1
+        fi
+        grep -qF -- "$why" <<< "$out" || {
+            echo "test-release-verify: refused, but not for '$why': $out" >&2; exit 1
+        }
     }
     verify
     refuses "expected GithubWorkflowRepository" GITHUB_REPOSITORY=o/r
@@ -1474,9 +1708,14 @@ test-release-verify:
     refuses "no matching CertificateIdentity" WORKFLOW_REF=defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
     # the RPMs' own signatures, by the published key
     just --justfile just/shared.just rpm-verify "$d"
-    mkdir "$d/none"; just test-rpm-build "$d/none"
-    if out=$(just --justfile just/shared.just rpm-verify "$d/none" 2>&1); then echo "test-release-verify: accepted an unsigned RPM" >&2; exit 1; fi
-    grep -qF "not signed by the published key" <<<"$out" || { echo "test-release-verify: $out" >&2; exit 1; }
+    mkdir "$d/none"
+    just test-rpm-build "$d/none"
+    if out=$(just --justfile just/shared.just rpm-verify "$d/none" 2>&1); then
+        echo "test-release-verify: accepted an unsigned RPM" >&2; exit 1
+    fi
+    grep -qF "not signed by the published key" <<< "$out" || {
+        echo "test-release-verify: $out" >&2; exit 1
+    }
     echo "test-release-verify: ok"
 
 # Run in CI: a dry run signs a copy of a build's files, RPMs too, & refuses what a release would
@@ -1489,14 +1728,24 @@ test-release-dry-run:
     echo tool > "$d/built/tool"
     before=$(sha256sum "$d/built/"*)
     dry() { just --justfile just/shared.just release-dry-run "$d/built" 2>&1; }
-    out=$(dry) || { echo "$out" >&2; exit 1; }
+    out=$(dry) || {
+        echo "$out" >&2; exit 1
+    }
     for said in "2 files unchanged" "1 RPMs signed" "SHA256SUMS.gpg, by" "4 files signed" "release-dry-run: 8 files"; do
-        grep -qF -- "$said" <<<"$out" || { echo "test-release-dry-run: not '$said': $out" >&2; exit 1; }
+        grep -qF -- "$said" <<< "$out" || {
+            echo "test-release-dry-run: not '$said': $out" >&2; exit 1
+        }
     done
-    [[ "$(sha256sum "$d/built/"*)" == "$before" ]] || { echo "test-release-dry-run: it changed the build" >&2; exit 1; }
-    ( cd "$d/built" && sha256sum -- * > checksums.txt )
-    if out=$(dry); then echo "test-release-dry-run: accepted sums of unsigned RPMs" >&2; exit 1; fi
-    grep -qF "had before it was signed" <<<"$out" || { echo "test-release-dry-run: $out" >&2; exit 1; }
+    [[ "$(sha256sum "$d/built/"*)" == "$before" ]] || {
+        echo "test-release-dry-run: it changed the build" >&2; exit 1
+    }
+    (cd "$d/built" && sha256sum -- * > checksums.txt)
+    if out=$(dry); then
+        echo "test-release-dry-run: accepted sums of unsigned RPMs" >&2; exit 1
+    fi
+    grep -qF "had before it was signed" <<< "$out" || {
+        echo "test-release-dry-run: $out" >&2; exit 1
+    }
     echo "test-release-dry-run: ok"
 
 # Run in CI: SHA256SUMS.gpg is written only by the published key's private half, & checked as
@@ -1508,33 +1757,49 @@ test-release-sums-sign:
     trap 'rm -rf -- "$t"' EXIT
     unset ACT GITHUB_REF RELEASE_SIGN_TEST SUMS_SIGNING_KEY
     sign() { just --justfile just/shared.just release-sums-sign "$t/d" 2>&1; }
-    die() { echo "test-release-sums-sign: $1" >&2; exit 1; }
+    die() {
+        echo "test-release-sums-sign: $1" >&2; exit 1
+    }
     refuses() {
         local why=$1 out; shift
         if out=$("$@" 2>&1); then die "accepted: $why"; fi
-        grep -qF -- "$why" <<<"$out" || die "refused, but not for '$why': $out"
+        grep -qF -- "$why" <<< "$out" || die "refused, but not for '$why': $out"
     }
-    fresh() { rm -rf "$t/d"; mkdir "$t/d"; echo one > "$t/d/tool"; (cd "$t/d" && sha256sum tool > SHA256SUMS); }
-    fresh; rm "$t/d/SHA256SUMS"; refuses "no SHA256SUMS" sign
-    fresh; out=$(sign); grep -qF "no SUMS_SIGNING_KEY" <<<"$out" || die "$out"
+    fresh() {
+        rm -rf "$t/d"
+        mkdir "$t/d"
+        echo one > "$t/d/tool"
+        (cd "$t/d" && sha256sum tool > SHA256SUMS)
+    }
+    fresh
+    rm "$t/d/SHA256SUMS"
+    refuses "no SHA256SUMS" sign
+    fresh
+    out=$(sign)
+    grep -qF "no SUMS_SIGNING_KEY" <<< "$out" || die "$out"
     [[ ! -e "$t/d/SHA256SUMS.gpg" ]] || die "signed with no key"
     for image in tool_1.0_x86-64.raw{,.xz}; do
-        fresh; : > "$t/d/$image"; refuses "which a release with a .raw image needs" sign
+        fresh
+        : > "$t/d/$image"
+        refuses "which a release with a .raw image needs" sign
     done
     # another key than the published one's
     export GNUPGHOME=$t/gnupg
     mkdir -m 700 "$GNUPGHOME"
     gpg -q --batch --passphrase "" --quick-gen-key "not the published key" ed25519 sign 1d
     other=$(gpg -q --batch --armor --export-secret-keys)
-    fresh; refuses "is not the key of SUMS-GPG-KEY-defrostediceman" env SUMS_SIGNING_KEY="$other" just --justfile just/shared.just release-sums-sign "$t/d"
+    fresh
+    refuses "is not the key of SUMS-GPG-KEY-defrostediceman" env SUMS_SIGNING_KEY="$other" just --justfile just/shared.just release-sums-sign "$t/d"
     [[ ! -e "$t/d/SHA256SUMS.gpg" ]] || die "signed with another key"
-    fresh; refuses "test signing refused" env GITHUB_REF=refs/tags/v1.0.0 RELEASE_SIGN_TEST=1 just --justfile just/shared.just release-sums-sign "$t/d"
-    fresh; RELEASE_SIGN_TEST=1 sign >/dev/null
+    fresh
+    refuses "test signing refused" env GITHUB_REF=refs/tags/v1.0.0 RELEASE_SIGN_TEST=1 just --justfile just/shared.just release-sums-sign "$t/d"
+    fresh
+    RELEASE_SIGN_TEST=1 sign > /dev/null
     [[ -s "$t/d/SHA256SUMS.gpg" ]] || die "no SHA256SUMS.gpg"
     refuses "there already" env RELEASE_SIGN_TEST=1 just --justfile just/shared.just release-sums-sign "$t/d"
     # a release's files are exactly these, SHA256SUMS.gpg signed as the rest
     refuses "not exactly a release's files" env RELEASE_SIGN_TEST=1 GITHUB_OUTPUT= just --justfile just/shared.just release-files "$t/d"
-    RELEASE_UNSIGNED=1 GITHUB_OUTPUT= just --justfile just/shared.just release-files "$t/d" >/dev/null
+    RELEASE_UNSIGNED=1 GITHUB_OUTPUT= just --justfile just/shared.just release-files "$t/d" > /dev/null
     echo "test-release-sums-sign: ok"
 
 # Run in CI: the release workflow keeps what makes it safe, which no run of it before a release would show
@@ -1545,7 +1810,9 @@ test-release-workflow:
     release=$(json .github/workflows/release.yaml) promote=$(json .github/workflows/promote.yaml) step=$(json release-step/action.yaml)
     holds() {
         local what=$1 doc=$2 want=$3
-        [[ "$(jq "$want" <<<"$doc")" == true ]] || { echo "test-release-workflow: not so: $what" >&2; exit 1; }
+        [[ "$(jq "$want" <<< "$doc")" == true ]] || {
+            echo "test-release-workflow: not so: $what" >&2; exit 1
+        }
     }
     steps='def step($s): (.uses // "") == "defrostediceman/actions/release-step@main" and .with.step == $s;'
     holds "each job's permissions, & none above them" "$release" '.permissions == {} and (.jobs | map_values(.permissions)) == {
@@ -1577,19 +1844,25 @@ test-release-workflow:
     holds "RPMs, sums, their OpenPGP signature, provenance, signatures, in that order" "$release" '[.jobs.sign.steps[] | .with.step // (.uses | sub("@.*"; "") | sub(".*/"; ""))] == ["download-artifact", "recheck", "rpm-sign", "sums", "sums-sign", "attest", "sign", "files", "upload-artifact"]'
     holds "draft & promote take what sign gave" "$release" "$steps"'[.jobs.draft.steps[], .jobs.promote.steps[] | select(step("draft") or step("promote")) | .with.sums] == ["${{{{ needs.sign.outputs.sums }}", "${{{{ needs.sign.outputs.sums }}"]'
     holds "the shared actions at main, & the others by their commit" "$release" '[.jobs[].steps[].uses // empty | select(test("^(defrostediceman/actions/[a-z-]+@main|actions/[a-z-]+@[0-9a-f]{40})$") | not)] == []'
-    group=$(jq -c .jobs.draft.concurrency <<<"$release")
-    [[ "$group" == *'github.ref '* && "$(jq -c .jobs.promote.concurrency <<<"$release")" == "$group" && "$(jq -c .jobs.promote.concurrency <<<"$promote")" == "$group" ]] \
-        || { echo "test-release-workflow: not so: drafts & promotions of a tag take turns" >&2; exit 1; }
+    group=$(jq -c .jobs.draft.concurrency <<< "$release")
+    [[ "$group" == *'github.ref '* && "$(jq -c .jobs.promote.concurrency <<< "$release")" == "$group" && "$(jq -c .jobs.promote.concurrency <<< "$promote")" == "$group" ]] || {
+        echo "test-release-workflow: not so: drafts & promotions of a tag take turns" >&2; exit 1
+    }
     holds "promote.yaml takes its sums & no more than it needs" "$promote" '.permissions == {} and .jobs.promote.permissions == {contents: "write"} and (.jobs.promote.steps | length) == 1 and .jobs.promote.steps[0].with == {step: "promote", sums: "${{{{ inputs.sums }}"}'
     holds "the step gives the token to those that need it" "$step" '.runs.steps[2].env.GH_TOKEN | contains("start") and contains("draft") and contains("promote") and (contains("sign") | not)'
     # the check job's own script, with stand-ins for just
     t=$(mktemp -d)
     trap 'rm -rf -- "$t"' EXIT
-    printf '#!/bin/sh\necho "$*"\n' > "$t/just"; chmod +x "$t/just"
-    script=$(jq -r '.jobs.check.steps[-1].run' <<<"$release")
+    printf '#!/bin/sh\necho "$*"\n' > "$t/just"
+    chmod +x "$t/just"
+    script=$(jq -r '.jobs.check.steps[-1].run' <<< "$release")
     check() { PATH="$t:$PATH" CHECK=$1 bash -eo pipefail -c "$script"; }
-    for names in "ci e2e" $'ci\ne2e\n' $'\n ci\te2e '; do [[ "$(check "$names")" == "ci e2e" ]] || { echo "test-release-workflow: check ran $(check "$names")" >&2; exit 1; }; done
-    for none in "" $' \n'; do if check "$none" >/dev/null 2>&1; then echo "test-release-workflow: no check passed" >&2; exit 1; fi; done
+    for names in "ci e2e" $'ci\ne2e\n' $'\n ci\te2e '; do [[ "$(check "$names")" == "ci e2e" ]] || {
+        echo "test-release-workflow: check ran $(check "$names")" >&2; exit 1
+    }; done
+    for none in "" $' \n'; do if check "$none" > /dev/null 2>&1; then
+        echo "test-release-workflow: no check passed" >&2; exit 1
+    fi; done
     echo "test-release-workflow: ok"
 
 # Run in CI: under act a step is given the copy of the shared actions that act itself uses, & only
@@ -1601,7 +1874,7 @@ test-act:
     trap 'rm -rf -- "$t"' EXIT
     git init -q -b main "$t/repo"
     mkdir -p "$t/repo/.github/workflows"
-    cat > "$t/repo/.github/workflows/ci.yaml" <<'YAML'
+    cat > "$t/repo/.github/workflows/ci.yaml" << 'YAML'
     on: pull_request
     jobs:
       t:
@@ -1614,8 +1887,13 @@ test-act:
     git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m "ci: test"
     git update-ref refs/remotes/origin/main HEAD
     git remote add origin https://github.com/o/r
-    run() { {{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$PWD" act > "$t/log" 2>&1 || { cat "$t/log" >&2; exit 1; }; }
-    gives() { grep -qF "a step has ACTIONS=<$1>" "$t/log" || { echo "test-act: a step was not given ACTIONS=<$1>:" >&2; cat "$t/log" >&2; exit 1; }; }
+    run() { {{ quote(just_executable()) }} --justfile {{ quote(justfile_directory() / "just/shared.just") }} --working-directory "$PWD" act > "$t/log" 2>&1 || {
+        cat "$t/log" >&2; exit 1
+    }; }
+    gives() { grep -qF "a step has ACTIONS=<$1>" "$t/log" || {
+        echo "test-act: a step was not given ACTIONS=<$1>:" >&2
+        cat "$t/log" >&2; exit 1
+    }; }
     ACTIONS={{ quote(justfile_directory()) }} run
     gives {{ quote(justfile_directory()) }}
     ACTIONS= run

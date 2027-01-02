@@ -8,7 +8,9 @@ checkout:
     set -euo pipefail
     # Under act, the code under test, which may not be on GitHub, is the clone just act made.
     if [[ "${ACT:-}" == true ]]; then
-        [[ -d "${ACT_SOURCE:-}/.git" ]] || { echo "::error::under act, run through just act, which sets ACT_SOURCE"; exit 1; }
+        [[ -d "${ACT_SOURCE:-}/.git" ]] || {
+            echo "::error::under act, run through just act, which sets ACT_SOURCE"; exit 1
+        }
         # once per job: a later checkout step finds it there
         if [[ ! -e "$GITHUB_WORKSPACE/.git" ]]; then
             cp -a "$ACT_SOURCE/." "$GITHUB_WORKSPACE/"
@@ -17,10 +19,16 @@ checkout:
         exit 0
     fi
     # Only GitHub takes the mask below out of the output: anywhere else it would print the token.
-    [[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "checkout runs in GitHub Actions only" >&2; exit 1; }
+    [[ "${GITHUB_ACTIONS:-}" == true ]] || {
+        echo "checkout runs in GitHub Actions only" >&2; exit 1
+    }
 
-    [[ "$INPUT_FETCH_DEPTH" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::fetch-depth must be a number"; exit 1; }
-    [[ "$INPUT_REF" != -* && "$INPUT_REF" != *:* ]] || { echo "::error::ref must be a commit or ref name"; exit 1; }
+    [[ "$INPUT_FETCH_DEPTH" =~ ^(0|[1-9][0-9]*)$ ]] || {
+        echo "::error::fetch-depth must be a number"; exit 1
+    }
+    [[ "$INPUT_REF" != -* && "$INPUT_REF" != *:* ]] || {
+        echo "::error::ref must be a commit or ref name"; exit 1
+    }
 
     basic=$(printf 'x-access-token:%s' "$INPUT_TOKEN" | base64 | tr -d '\n')
     echo "::add-mask::$basic"
@@ -34,7 +42,7 @@ checkout:
     cd "$GITHUB_WORKSPACE"
     git init -q .
     git config --local --unset-all "$key" || true
-    git remote remove origin 2>/dev/null || true
+    git remote remove origin 2> /dev/null || true
     git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
 
     if [[ "$INPUT_FETCH_DEPTH" == 0 ]]; then

@@ -110,7 +110,9 @@ _restart_units_check := '''
 sysext out:
     #!/usr/bin/env bash
     set -euo pipefail
-    fail() { echo "sysext: $*" >&2; exit 1; }
+    fail() {
+        echo "sysext: $*" >&2; exit 1
+    }
     name=${SYSEXT_NAME:-} version=${SYSEXT_VERSION:-} arch=${SYSEXT_ARCH:-}
     id=${SYSEXT_ID:-_any} version_id=${SYSEXT_VERSION_ID:-} level=${SYSEXT_LEVEL:-}
     [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "SYSEXT_NAME must be letters, digits, '.', '_' or '-': '$name'"
@@ -127,8 +129,8 @@ sysext out:
     [[ ${SYSEXT_RESTART_UNITS:-} != *$'\n'* ]] || fail "SYSEXT_RESTART_UNITS: separate the units with spaces, on one line"
     read -ra restart <<< "${SYSEXT_RESTART_UNITS:-}"
     for u in "${restart[@]}"; do
-        [[ $u =~ ^[A-Za-z0-9:_.@-]+\.(service|socket|timer|path|target)$ && $u != *@.* ]] \
-            || fail "SYSEXT_RESTART_UNITS: '$u' is no unit name, such as foo.service or foo@bar.service"
+        [[ $u =~ ^[A-Za-z0-9:_.@-]+\.(service|socket|timer|path|target)$ && $u != *@.* ]] ||
+            fail "SYSEXT_RESTART_UNITS: '$u' is no unit name, such as foo.service or foo@bar.service"
     done
     if [[ -n ${SYSEXT_TREE:-} && -n ${SYSEXT_RPMS:-} ]] || [[ -z ${SYSEXT_TREE:-} && -z ${SYSEXT_RPMS:-} ]]; then
         fail "give SYSEXT_TREE or SYSEXT_RPMS, not both or neither"
@@ -164,7 +166,7 @@ sysext out:
     fi
     epoch=${SOURCE_DATE_EPOCH:-}
     if [[ -z $epoch && -z ${SYSEXT_RPMS:-} ]]; then
-        epoch=$(git log -1 --format=%ct 2>/dev/null) || fail "set SOURCE_DATE_EPOCH: there is no commit to take the time from"
+        epoch=$(git log -1 --format=%ct 2> /dev/null) || fail "set SOURCE_DATE_EPOCH: there is no commit to take the time from"
     fi
     [[ -z $epoch || $epoch =~ ^[0-9]+$ ]] || fail "SOURCE_DATE_EPOCH is not a number: '$epoch'"
     image=$("{{ just_executable() }}" --justfile "{{ justfile() }}" _tools-image sysext)

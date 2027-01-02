@@ -32,9 +32,13 @@ chunk:
     new=$(podman load -qi "$work/image.tar")
     new=${new##* }
     show "$new" > "$work/after"
-    diff "$work/before" "$work/after" >&2 || { echo "chunk: more than times changed in $built, above" >&2; exit 1; }
+    diff "$work/before" "$work/after" >&2 || {
+        echo "chunk: more than times changed in $built, above" >&2; exit 1
+    }
     layers=$(podman image inspect "$new" | jq '.[0].RootFS.Layers | length')
-    (( layers >= ${MIN_LAYERS:-64} )) || { echo "chunk: only $layers layers of $built" >&2; exit 1; }
+    ((layers >= ${MIN_LAYERS:-64})) || {
+        echo "chunk: only $layers layers of $built" >&2; exit 1
+    }
     # systemd does its work after an update, such as ldconfig, only if /usr is newer than before
     printf '%s\n' "FROM $new" "RUN touch /usr" | podman build "${args[@]}" --no-cache -q -t "$built" - > /dev/null
     echo "chunk: $built has $layers layers & one with the time of /usr"
@@ -55,7 +59,9 @@ seal:
     # its two halves: pair KEY FILE, both the names of variables
     pair() {
         [[ -n ${!1:-}${!2:-} ]] || return 0
-        [[ -n ${!1:-} && -n ${!2:-} ]] || { echo "seal: $1 & $2 go together" >&2; exit 1; }
+        [[ -n ${!1:-} && -n ${!2:-} ]] || {
+            echo "seal: $1 & $2 go together" >&2; exit 1
+        }
         # a file that this deletes: podman leaves one behind for a secret that is a variable. With no type it would take the variable $2
         (umask 077 && printf '%s\n' "${!1}" > "$work/$1")
         secrets+=(--secret "id=$1,type=file,src=$work/$1" --secret "id=$2,type=file,src=${!2}")

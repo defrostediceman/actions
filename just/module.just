@@ -25,7 +25,9 @@ _module_sigtail := '''
 module-sign dir:
     #!/usr/bin/env bash
     set -euo pipefail
-    fail() { echo "module-sign: $*" >&2; exit 1; }
+    fail() {
+        echo "module-sign: $*" >&2; exit 1
+    }
     dir=$(realpath -e -- "$1")
     [[ -d $dir ]] || fail "not a directory: $1"
     keys=$(mktemp -d)
