@@ -56,6 +56,7 @@ runs:
       shell: bash
       run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" setup-podman install-podman'
     - id: run
+      if: inputs.step != 'check' && inputs.step != 'build'
       shell: bash
       env:
         GH_TOKEN: ${{ (inputs.step == 'start' || inputs.step == 'draft' || inputs.step == 'promote') && github.token || '' }}
@@ -68,3 +69,9 @@ runs:
         RELEASE_UNSIGNED: ${{ inputs.unsigned == 'true' && '1' || '' }}
         SUMS_SIGNING_KEY: ${{ inputs.step == 'sums-sign' && inputs.key || '' }}
       run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" release-step'
+    - if: inputs.step == 'check'
+      shell: bash
+      run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" release-check'
+    - if: inputs.step == 'build'
+      shell: bash
+      run: '"$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" release-build'

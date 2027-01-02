@@ -22,9 +22,25 @@ check-recipes:
         echo "check-recipes: move standalone scripts into Just recipes" >&2
         exit 1
     fi
-    podman run --rm --network=none -v "$PWD:/src:ro,z" -w /src {{ yq }} -o=json -I=0 '.' .github/workflows/*.yaml |
-        jq -se 'all(.[].jobs[].steps[]?.run // empty; test("^just [^\\n]+\\n?$"))' >/dev/null ||
-        { echo "check-recipes: workflow run steps must call a Just recipe" >&2; exit 1; }
+    # Allow one recipe invocation with ordinary arguments, variables and matrix values.
+    shopt -s nullglob
+    violations() {
+        local dir=$1 files=("$1"/*.yaml "$1"/*.yml)
+        (( ${#files[@]} )) || return 1
+        podman run --rm --user 0 --network=none -v "$dir:/src:ro,z" -w /src {{ yq }} -o=json -I=0 \
+            '{"file": filename, "jobs": .jobs}' "${files[@]##*/}" |
+            jq -r '.file as $file | .jobs[].steps[]?.run // empty |
+                select(test("^just +[a-zA-Z_][a-zA-Z0-9_-]*( +[a-zA-Z0-9_./$ {}=:\"-]+)?\\n?\\z") | not) | "\($file): \(.)"'
+    }
+    bad=$(violations "$PWD/.github/workflows")
+    [[ -z $bad ]] || { printf 'workflow steps must run a single Just recipe:\n%s\n' "$bad" >&2; exit 1; }
+
+    d=$(mktemp -d)
+    trap 'rm -rf -- "$d"' EXIT
+    echo 'jobs: {ci: {steps: [{run: "just ci && bash helper.sh"}]}}' > "$d/a.yml"
+    echo 'jobs: {ci: {steps: [{run: "just ci"}, {run: "just test $(date)"}]}}' > "$d/b.yaml"
+    bad=$(violations "$d")
+    [[ $bad == $'b.yaml: just test $(date)\na.yml: just ci && bash helper.sh' ]]
 
 # The actions' shell steps, as GitHub runs them
 shellcheck:
@@ -1534,9 +1550,27 @@ test-release-workflow:
     holds "build runs the assets recipe" "$release" "$steps"'.jobs.build.steps[3] | step("build")'
     t=$(mktemp -d)
     trap 'rm -rf -- "$t"' EXIT
-    printf 'ci:\n    @printf "ci "\ne2e:\n    @echo e2e\nassets tag dir:\n    @echo "{{{{ tag }}" > "{{{{ dir }}/version"\n' > "$t/justfile"
-    dispatch() { STEP=$1 just --justfile just/shared.just --working-directory "$t" release-step; }
-    RUNNER_TEMP="$t" ASSETS=assets TAG=v1.0.0 dispatch build
+    holds "caller recipes skip the dispatcher" "$step" ".runs.steps[2].if == \"inputs.step != 'check' && inputs.step != 'build'\""
+    holds "caller steps inherit the environment" "$step" '[.runs.steps[3:][] | .env] == [null,null]'
+    mkdir "$t/just"
+    ln -s {{ quote(just_executable()) }} "$t/just/just"
+    cat > "$t/justfile" <<'EOF'
+    ci:
+        @test "${DIR-default}" = default
+        @printf "ci "
+    e2e:
+        @echo e2e
+    assets tag dir:
+        @test "$DIR" = caller
+        @echo "{{{{ tag }}" > "{{{{ dir }}/version"
+    EOF
+    dispatch() {
+        local run
+        run=$(jq -er --arg condition "inputs.step == '$1'" '.runs.steps[] | select(.if == $condition) | .run' <<<"$step")
+        RUNNER_TEMP="$t" GITHUB_ACTION_PATH="$PWD/release-step" GITHUB_WORKSPACE="$t" bash -euo pipefail -c "$run"
+    }
+    unset DIR
+    DIR=caller ASSETS=assets TAG=v1.0.0 dispatch build
     [[ $(<"$t/release/version") == v1.0.0 ]]
     check() { CHECK=$1 dispatch check; }
     for names in "ci e2e" $'ci\ne2e\n' $'\n ci\te2e '; do [[ "$(check "$names")" == "ci e2e" ]] || { echo "test-release-workflow: check ran $(check "$names")" >&2; exit 1; }; done
