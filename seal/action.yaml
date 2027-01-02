@@ -1,0 +1,66 @@
+name: Seal
+description: Add a UKI, signed or not, to a built bootc image that has none, & check it. Needs podman, 5 or later
+inputs:
+  image:
+    description: "The local image, such as localhost/server:45"
+    required: true
+  out:
+    description: "The name of the sealed image, such as localhost/server:45-sealed"
+    required: true
+  allow-missing-verity:
+    description: "true: a file without fs-verity is read all the same"
+    default: "false"
+  ukify-args:
+    description: "More options for ukify, which finds the image's files in /target"
+    default: ""
+  secureboot-key:
+    description: The PEM private key for Secure Boot, such as a MOK's, a secret. Without it the UKI is not signed
+    default: ""
+  secureboot-cert:
+    description: The file of its PEM certificate
+    default: ""
+  pcr-key:
+    description: The PEM private key for the UKI's PCR 11, a secret. Without it PCR 11 is not signed
+    default: ""
+  pcr-public-key:
+    description: The file of its PEM public key
+    default: ""
+  root:
+    description: "true: the image is in root's podman"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # setup-just's step, word for word: the pinned just, from this commit of these actions
+    - shell: bash
+      run: |
+        v=1.59.0 dir=$RUNNER_TEMP/just
+        case $(uname -m) in
+            x86_64) arch=x86_64 sum=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e ;;
+            aarch64) arch=aarch64 sum=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d ;;
+            *) echo "::error::no just for $(uname -m)"; exit 1 ;;
+        esac
+        if [[ $("$dir/just" --version 2>/dev/null) != "just $v" ]]; then
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 -o "$dir/just.tgz" "https://github.com/casey/just/releases/download/$v/just-$v-$arch-unknown-linux-musl.tar.gz"
+            echo "$sum  $dir/just.tgz" | sha256sum -c --quiet -
+            tar -xzf "$dir/just.tgz" -C "$dir" just
+            "$dir/just" --version
+        fi
+        echo "$dir" >> "$GITHUB_PATH"
+    - shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        OUT: ${{ inputs.out }}
+        ALLOW_MISSING_VERITY: ${{ inputs.allow-missing-verity == 'true' && '1' || '' }}
+        UKIFY_ARGS: ${{ inputs.ukify-args }}
+        SECUREBOOT_KEY: ${{ inputs.secureboot-key }}
+        SECUREBOOT_CERT: ${{ inputs.secureboot-cert }}
+        PCR_KEY: ${{ inputs.pcr-key }}
+        PCR_PUBLIC_KEY: ${{ inputs.pcr-public-key }}
+        # by name, as the sudo of newer Ubuntu & Fedora, sudo-rs, has no -E
+        SUDO: ${{ inputs.root == 'true' && 'sudo --preserve-env=IMAGE,OUT,ALLOW_MISSING_VERITY,UKIFY_ARGS,SECUREBOOT_KEY,SECUREBOOT_CERT,PCR_KEY,PCR_PUBLIC_KEY,PODMAN_ARGS,TMPDIR env -u XDG_RUNTIME_DIR' || '' }}
+      # SUDO is a list of words
+      run: |
+        # shellcheck disable=SC2086
+        $SUDO "$RUNNER_TEMP/just/just" --justfile "$GITHUB_ACTION_PATH/../just/shared.just" --working-directory "$GITHUB_WORKSPACE" seal

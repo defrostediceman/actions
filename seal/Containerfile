@@ -1,0 +1,44 @@
+# Adds a UKI to a bootc image: its kernel, initramfs & command line in one file, for systemd-boot. The recipe seal in just/bootc.just runs this.
+# The secrets, all PEM & optional, are for a signed one
+ARG IMAGE
+FROM ${IMAGE} AS image
+
+# ukify is in Python, so it is only here & not in the sealed image. This way it runs beside the image's own bootc
+FROM image AS tools
+RUN dnf -y install --setopt=install_weak_deps=False jq openssl sbsigntools systemd-boot-unsigned systemd-ukify
+
+FROM tools AS uki
+ARG ALLOW_MISSING_VERITY
+ARG UKIFY_ARGS
+ARG NOW
+RUN --network=none --mount=type=bind,from=image,target=/target,ro --mount=type=secret,id=SECUREBOOT_KEY --mount=type=secret,id=SECUREBOOT_CERT \
+    --mount=type=secret,id=PCR_KEY --mount=type=secret,id=PCR_PUBLIC_KEY <<'RUN'
+set -euo pipefail
+stop() { echo "seal: $*" >&2; exit 1; }
+[ ! -e /target/boot/EFI/Linux ] || stop "this image has a UKI already. If it is built on a sealed one, its Containerfile has to delete /boot/EFI"
+kernel=(/target/usr/lib/modules/*/vmlinuz)
+[ ${#kernel[@]} = 1 ] && [ -e "${kernel[0]}" ] || stop "not one kernel in /usr/lib/modules: ${kernel[*]}"
+version=$(basename "$(dirname "${kernel[0]}")")
+
+keys=/run/secrets verity=() sign=()
+case $ALLOW_MISSING_VERITY in
+    "") ;;
+    1) verity=(--allow-missing-verity) ;;
+    *) stop "ALLOW_MISSING_VERITY is 1 or empty, not $ALLOW_MISSING_VERITY" ;;
+esac
+if [ -e $keys/SECUREBOOT_KEY ]; then
+    [ "$(openssl pkey -in $keys/SECUREBOOT_KEY -pubout)" = "$(openssl x509 -in $keys/SECUREBOOT_CERT -noout -pubkey)" ] ||
+        stop "SECUREBOOT_KEY is not the key of SECUREBOOT_CERT"
+    sign+=(--signtool sbsign --secureboot-private-key $keys/SECUREBOOT_KEY --secureboot-certificate $keys/SECUREBOOT_CERT)
+fi
+if [ -e $keys/PCR_KEY ]; then
+    [ "$(openssl pkey -in $keys/PCR_KEY -pubout)" = "$(cat $keys/PCR_PUBLIC_KEY)" ] || stop "PCR_KEY is not the key of PCR_PUBLIC_KEY"
+    sign+=(--pcr-private-key $keys/PCR_KEY --pcr-public-key $keys/PCR_PUBLIC_KEY)
+fi
+mkdir /out
+# UKIFY_ARGS is a list of words
+bootc container ukify --rootfs /target "${verity[@]}" -- "${sign[@]}" $UKIFY_ARGS --output "/out/$version.efi" > /dev/null
+RUN
+
+FROM image
+COPY --from=uki /out /boot/EFI/Linux
